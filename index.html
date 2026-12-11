@@ -150,6 +150,11 @@
   .card .cap{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:16px;padding:0 2px}
   .card .cap b{font-size:17px;font-weight:600;letter-spacing:-.015em}
   .card .cap span{font-size:13px;color:var(--ink-3)}
+  .card img.still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;user-select:none}
+  .card .view iframe{z-index:1}
+  .mode{display:inline-flex;gap:2px;padding:3px;border-radius:10px;background:rgba(0,0,0,.05)}
+  .mode button{border:0;background:transparent;height:28px;padding:0 14px;border-radius:8px;font-size:13px;font-weight:500;color:var(--ink-3);cursor:pointer;transition:background .2s,color .2s}
+  .mode button[aria-pressed="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.1)}
   .card .missing{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--ink-4);font-size:14px;border:1.5px dashed rgba(0,0,0,.12);border-radius:4px}
   .card:focus-visible{outline:3px solid rgba(0,113,227,.5);outline-offset:8px;border-radius:6px}
   .card .view::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,0);transition:background .25s}
@@ -243,11 +248,12 @@
   <div class="wrap">
     <div class="head reveal">
       <h2>Results.</h2>
-      <p>Every model's output, live, in the exact frame it was asked to fill. Click any render to view it at full size.</p>
+      <p>Every model's output in the exact frame it was asked to fill. Stills are screenshots of each render; switch to Live to run them all, or click any one to run it full size.</p>
     </div>
     <div class="seg-wrap reveal">
       <div class="seg" role="tablist" id="seg"><div class="thumb" id="segThumb"></div></div>
       <div class="seg-meta" id="segMeta"></div>
+      <div class="mode" id="mode" role="group" aria-label="Display mode"><button type="button" data-mode="still" aria-pressed="true">Stills</button><button type="button" data-mode="live" aria-pressed="false">Live</button></div>
     </div>
     <div id="resultsBody"></div>
   </div>
@@ -379,7 +385,13 @@
   /* ---------- results ---------- */
   const seg = $("#seg"), thumb = $("#segThumb"), meta = $("#segMeta"), body = $("#resultsBody"), resultsSec = $("#results");
   const fileFor = (m, c) => (m.files && c.id in m.files) ? m.files[c.id] : (m.files ? null : `results/${m.id}/${c.id}.html`);
-  let active = C[0];
+  const shotFor = (m, c) => (m.shots && c.id in m.shots) ? m.shots[c.id] : `screenshots/${m.id}/${c.id}.webp`;
+  let active = C[0], mode = "still";
+  document.querySelectorAll("#mode button").forEach(b => b.addEventListener("click", () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll("#mode button").forEach(x => x.setAttribute("aria-pressed", x === b));
+    render();
+  }));
 
   C.forEach(c => {
     const b = document.createElement("button");
@@ -438,6 +450,16 @@ window.WAB_RESULTS = [
         <div class="cap"><b>${esc(m.name || m.id)}</b><span>${esc(m.lab || "")}${m.date ? " · " + esc(m.date) : ""}</span></div>`;
       const view = card.querySelector(".view");
       if (src){
+        const shot = shotFor(m, c);
+        if (shot){
+          const img = document.createElement("img");
+          img.className = "still"; img.src = shot; img.loading = "lazy"; img.decoding = "async";
+          img.alt = `${m.name || m.id} — ${c.title} (screenshot)`;
+          img.onerror = () => img.remove();
+          view.appendChild(img);
+        }
+        card.addEventListener("click", () => openModal(m, c, src));
+        if (mode !== "live" && shot){ grid.appendChild(card); return; }
         const f = document.createElement("iframe");
         f.src = src; f.width = c.width; f.height = c.height; f.loading = "lazy";
         f.title = `${m.name || m.id} — ${c.title}`;
@@ -445,7 +467,6 @@ window.WAB_RESULTS = [
         f.setAttribute("scrolling", "no");
         view.appendChild(f);
         fits.push({ view, frame: f, w: c.width });
-        card.addEventListener("click", () => openModal(m, c, src));
       } else {
         view.innerHTML = `<div class="missing">No submission</div>`;
         card.style.cursor = "default"; card.disabled = true;
