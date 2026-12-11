@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beach Torso</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#E8F1F8;}
+canvas{display:block;width:100%;height:100%;background:#E8F1F8;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+"use strict";
+
+var canvas = document.getElementById('c');
+var gl = canvas.getContext('webgl', {antialias:true, alpha:false, depth:true, premultipliedAlpha:false, stencil:false});
+if (!gl) { return; }
+
+/* ---------- framing constants (units: cm, y up, +z toward viewer) ---------- */
+var TAU = Math.PI * 2;
+var CY = 25.5;          // vertical centre of the frame (world y)
+var HALF = 27.5;        // half of the visible vertical span at z = 0
+var D = 150;            // camera distance
+var FOVY = 2 * Math.atan(HALF / D);
+
+/* ---------- small vector / matrix library (column-major) ---------- */
+function vsub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+function vcross(a,b){return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];}
+function vdot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function vlen(a){return Math.sqrt(vdot(a,a));}
+function vnorm(a){var l=vlen(a)||1;return [a[0]/l,a[1]/l,a[2]/l];}
+function mIdent(){return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);}
+function mMul(a,b){
+  var o=new Float32Array(16);
+  for(var c=0;c<4;c++){ for(var r=0;r<4;r++){ var s=0; for(var k=0;k<4;k++){ s+=a[k*4+r]*b[c*4+k]; } o[c*4+r]=s; } }
+  return o;
+}
+function mTrans(x,y,z){var m=mIdent();m[12]=x;m[13]=y;m[14]=z;return m;}
+function mScale(x,y,z){var m=mIdent();m[0]=x;m[5]=y;m[10]=z;return m;}
+function mRotY(a){var c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]);}
+function mRotZ(a){var c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1]);}
+function mPersp(fovy,asp,n,f){
+  var t=1/Math.tan(fovy/2), nf=1/(n-f);
+  return new Float32Array([t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0]);
+}
+function mLook(e,c,u){
+  var z=vnorm(vsub(e,c));
+  var x=vnorm(vcross(u,z));
+  var y=vcross(z,x);
+  return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0,
+    -vdot(x,e), -vdot(y,e), -vdot(z,e), 1]);
+}
+
+/* ---------- shape helpers ---------- */
+function sq(a){return a*a;}
+function ss(a,b,x){var t=(x-a)/(b-a);t=t<0?0:(t>1?1:t);return t*t*(3-2*t);}
+function cr4(p0,p1,p2,p3,t){
+  var t2=t*t, t3=t2*t;
+  return 0.5*((2*p1)+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t2+(-p0+3*p1-3*p2+p3)*t3);
+}
+
+/* torso cross-section keys: [height(cm, 0 = navel), half-width, half-depth] */
+var KEYS = [
+  [-6,12.2,8.8],[0,12.4,9.0],[6,11.1,7.7],[12,11.9,8.2],[18,12.9,9.0],
+  [24,13.8,9.9],[29,14.5,10.4],[34,15.1,9.9],[38,16.0,8.9],[42,16.6,7.6],
+  [45,13.0,6.6],[47,6.0,4.6]
+];
+function prof(h){
+  var n=KEYS.length;
+  if (h<=KEYS[0][0]) return [KEYS[0][1],KEYS[0][2]];
+  if (h>=KEYS[n-1][0]) return [KEYS[n-1][1],KEYS[n-1][2]];
+  var i=0;
+  while (i<n-2 && h>KEYS[i+1][0]) i++;
+  var k0=KEYS[Math.max(i-1,0)], k1=KEYS[i], k2=KEYS[i+1], k3=KEYS[Math.min(i+2,n-1)];
+  var t=(h-k1[0])/(k2[0]-k1[0]);
+  return [cr4(k0[1],k1[1],k2[1],k3[1],t), cr4(k0[2],k1[2],k2[2],k3[2],t)];
+}
+
+/* torso surface point at angle th (0 = +x, PI/2 = front) and height h */
+function torsoPt(th,h){
+  var pr=prof(h), rx=pr[0], rz=pr[1];
+  var c=Math.cos(th), s=Math.sin(th);
+  var x=rx*c, zb=rz*s;
+  var ax=Math.abs(x);
+  var fw=ss(-0.6,3.2,zb);                       // front-only surface detail
+  var G=Math.exp(-sq((h-29.5)/5.6));            // bust height envelope
+  var Lb=Math.exp(-sq((ax-5.6)/4.0));           // two breast lobes
+  var dz=3.4*G*Lb;
+  dz-=0.7*Math.exp(-(x*x)/1.44)*Math.exp(-sq((h-27)/5)); // cleavage dip
+  dz+=0.35*Math.exp(-sq((ax-2.7)/0.9))*Math.exp(-sq((h-3.5)/7)); // rectus muscles
+  dz-=0.6*Math.exp(-(x*x)/0.4)*Math.exp(-sq(h-0.8)/0.3);        // navel
+  return [x, h, zb+dz*fw];
+}
+function torsoS(u,v){return torsoPt(TAU*u, -4+51*v);}
+function torsoOrient(p){return [0,p[1],0];}
+
+/* bikini top: torso surface pushed outward where fabric sits (cups + band) */
+function bikS(u,v){
+  var th=TAU*u, h=-4+51*v;
+  var p=torsoPt(th,h);
+  var sinT=Math.sin(th);
+  var ax=Math.abs(p[0]);
+  var mb=ss(18.9,19.6,h)*(1-ss(22.9,23.6,h));
+  var mh=ss(22.6,23.4,h)*(1-ss(34.6,35.4,h));
+  var mx=ss(1.0,1.9,ax)*(1-ss(14.4,15.2,ax));
+  var mf=ss(-0.05,0.35,sinT);
+  var m=Math.max(mb, mh*mx*mf);
+  var r=Math.hypot(p[0],p[2])||1;
+  var o=0.42*m;
+  return [p[0]+p[0]/r*o, p[1], p[2]+p[2]/r*o];
+}
+function thFromX(x,h){
+  var rx=prof(h)[0];
+  return Math.acos(Math.max(-1,Math.min(1,x/rx)));
+}
+function offsetRad(p,o){
+  var r=Math.hypot(p[0],p[2])||1;
+  return [p[0]+p[0]/r*o, p[1], p[2]+p[2]/r*o];
+}
+
+/* strap: quadratic curve from the cup top, over the shoulder, to the side of the neck */
+var STRAP_A = offsetRad(torsoPt(thFromX(9.6,35.2),35.2),0.45);
+var STRAP_B = offsetRad(torsoPt(thFromX(11.8,41.8),41.8),0.45);
+var STRAP_C = [4.9,48.6,-1.0];
+function strapPath(side){
+  return function(v){
+    var a=(1-v)*(1-v), b=2*(1-v)*v, c=v*v;
+    return [side*(a*STRAP_A[0]+b*STRAP_B[0]+c*STRAP_C[0]),
+            a*STRAP_A[1]+b*STRAP_B[1]+c*STRAP_C[1],
+            a*STRAP_A[2]+b*STRAP_B[2]+c*STRAP_C[2]];
+  };
+}
+
+/* generic tube along path P(v) with radius R(v), ring parameter u */
+function tubeS(P,R){
+  return function(u,v){
+    var c=P(v);
+    var e=0.002;
+    var t=vnorm(vsub(P(Math.min(v+e,1)), P(Math.max(v-e,0))));
+    var ref=Math.abs(t[2])<0.9 ? [0,0,1] : [1,0,0];
+    var U=vnorm(vcross(t,ref));
+    var W=vcross(U,t);
+    var ph=TAU*u, r=R(v), cs=Math.cos(ph), sn=Math.sin(ph);
+    return [c[0]+r*(cs*U[0]+sn*W[0]), c[1]+r*(cs*U[1]+sn*W[1]), c[2]+r*(cs*U[2]+sn*W[2])];
+  };
+}
+function orientTube(P){return function(p,u,v){return P(v);};}
+function sphS(c,r){
+  return function(u,v){
+    var ph=TAU*u, th=Math.PI*v, s=Math.sin(th);
+    return [c[0]+r*s*Math.cos(ph), c[1]+r*Math.cos(th), c[2]+r*s*Math.sin(ph)];
+  };
+}
+
+/* ---------- parametric grid -> indexed mesh with analytic-ish normals ---------- */
+function buildGrid(S,nu,nv,orient){
+  var cols=nu+1, rows=nv+1, n=cols*rows;
+  var P=new Float32Array(n*3), N=new Float32Array(n*3);
+  var e=0.001;
+  for (var j=0;j<rows;j++){
+    var v=j/nv;
+    for (var i=0;i<cols;i++){
+      var u=i/nu, k=(j*cols+i)*3;
+      var p=S(u,v);
+      P[k]=p[0]; P[k+1]=p[1]; P[k+2]=p[2];
+      var a=S(u+e,v), b=S(u-e,v), c=S(u,v+e), d=S(u,v-e);
+      var nn=vcross(vsub(a,b), vsub(c,d));
+      var q=vsub(p, orient(p,u,v));
+      var L=vlen(nn);
+      var out = L>1e-12 ? [nn[0]/L,nn[1]/L,nn[2]/L] : vnorm(q);
+      if (vdot(out,q)<0) out=[-out[0],-out[1],-out[2]];
+      N[k]=out[0]; N[k+1]=out[1]; N[k+2]=out[2];
+    }
+  }
+  var I=new Uint16Array(nu*nv*6), m=0;
+  for (var jj=0;jj<nv;jj++){
+    for (var ii=0;ii<nu;ii++){
+      var A=jj*cols+ii, B=A+1, C=A+cols, D2=C+1;
+      I[m++]=A; I[m++]=C; I[m++]=B;
+      I[m++]=B; I[m++]=C; I[m++]=D2;
+    }
+  }
+  // make winding agree with the outward normals
+  var s=0;
+  for (var t=0;t<I.length;t+=3){
+    var ia=I[t]*3, ib=I[t+1]*3, ic=I[t+2]*3;
+    var pa=[P[ia],P[ia+1],P[ia+2]], pb=[P[ib],P[ib+1],P[ib+2]], pc=[P[ic],P[ic+1],P[ic+2]];
+    var fn=vcross(vsub(pb,pa), vsub(pc,pa));
+    s+=fn[0]*N[ia]+fn[1]*N[ia+1]+fn[2]*N[ia+2];
+  }
+  if (s<0){
+    for (var t2=0;t2<I.length;t2+=3){ var tmp=I[t2+1]; I[t2+1]=I[t2+2]; I[t2+2]=tmp; }
+  }
+  return {P:P, N:N, I:I};
+}
+function merge(list){
+  var nv=0, ni=0, i;
+  for (i=0;i<list.length;i++){ nv+=list[i].P.length/3; ni+=list[i].I.length; }
+  var P=new Float32Array(nv*3), N=new Float32Array(nv*3), I=new Uint16Array(ni);
+  var vo=0, io=0;
+  for (i=0;i<list.length;i++){
+    var m=list[i], cnt=m.P.length/3;
+    P.set(m.P,vo*3); N.set(m.N,vo*3);
+    for (var k=0;k<m.I.length;k++) I[io++]=m.I[k]+vo;
+    vo+=cnt;
+  }
+  return {P:P, N:N, I:I};
+}
+
+/* ---------- build the static geometry once ---------- */
+var torsoG = buildGrid(torsoS, 160, 140, torsoOrient);
+var bikG   = buildGrid(bikS, 180, 150, torsoOrient);
+
+var neckP = function(v){return [0, 36+27*v, -0.6-0.25*v];};
+var neckG = buildGrid(tubeS(neckP, function(v){return 5.9-0.9*v;}), 48, 40, orientTube(neckP));
+
+function armPath(s){
+  return function(v){return [s*(15.6+2.3*v), 39.5-46.5*v, 0.3+0.9*v];};
+}
+var armL = armPath(1), armR = armPath(-1);
+var armLG = buildGrid(tubeS(armL, function(v){return 3.9-0.9*v;}), 40, 36, orientTube(armL));
+var armRG = buildGrid(tubeS(armR, function(v){return 3.9-0.9*v;}), 40, 36, orientTube(armR));
+
+var shCL = [15.6,39.5,0.3], shCR = [-15.6,39.5,0.3];
+var shLG = buildGrid(sphS(shCL,4.1), 40, 28, function(){return shCL;});
+var shRG = buildGrid(sphS(shCR,4.1), 40, 28, function(){return shCR;});
+
+var sPathL = strapPath(1), sPathR = strapPath(-1);
+var strapLG = buildGrid(tubeS(sPathL, function(){return 0.3;}), 12, 28, orientTube(sPathL));
+var strapRG = buildGrid(tubeS(sPathR, function(){return 0.3;}), 12, 28, orientTube(sPathR));
+
+/* ---------- GPU resources ---------- */
+function makeMesh(m){
+  var n=m.P.length/3, buf=new Float32Array(n*6);
+  for (var i=0;i<n;i++){
+    buf[i*6]=m.P[i*3]; buf[i*6+1]=m.P[i*3+1]; buf[i*6+2]=m.P[i*3+2];
+    buf[i*6+3]=m.N[i*3]; buf[i*6+4]=m.N[i*3+1]; buf[i*6+5]=m.N[i*3+2];
+  }
+  var vb=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STATIC_DRAW);
+  var ib=gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.I, gl.STATIC_DRAW);
+  return {vb:vb, ib:ib, count:m.I.length};
+}
+var MT = makeMesh(torsoG);
+var ML = makeMesh(merge([neckG, armLG, armRG, shLG, shRG]));
+var MF = makeMesh(merge([bikG, strapLG, strapRG]));
+
+var VS = [
+"attribute vec3 aPos;",
+"attribute vec3 aNrm;",
+"uniform mat4 uModel;",
+"uniform mat4 uVP;",
+"uniform float uOutline;",
+"varying vec3 vW;",
+"varying vec3 vN;",
+"void main(){",
+"  vec3 n = normalize(mat3(uModel) * aNrm);",
+"  vec4 wp = uModel * vec4(aPos, 1.0);",
+"  wp.xyz += n * uOutline;",
+"  vW = wp.xyz;",
+"  vN = n;",
+"  gl_Position = uVP * wp;",
+"}"
+].join("\n");
+
+var FS_LIT = [
+"precision highp float;",
+"varying vec3 vW;",
+"varying vec3 vN;",
+"uniform vec3 uCam;",
+"uniform vec3 uAlbedo;",
+"uniform float uSpec;",
+"uniform float uSpecPow;",
+"uniform float uWrap;",
+"uniform float uSheen;",
+"uniform float uSSS;",
+"uniform float uAO;",
+"void main(){",
+"  vec3 N = normalize(vN);",
+"  if (!gl_FrontFacing) N = -N;",
+"  vec3 V = normalize(uCam - vW);",
+"  vec3 L1 = normalize(vec3(-0.55, 0.70, 0.45));",   /* warm sun key */
+"  vec3 L2 = normalize(vec3(0.75, 0.45, 0.35));",    /* cool sky fill */
+"  vec3 L3 = normalize(vec3(0.0, -0.8, 0.5));",      /* warm sand bounce */
+"  vec3 C1 = vec3(1.0, 0.90, 0.74);",
+"  vec3 C2 = vec3(0.62, 0.78, 1.0) * 0.30;",
+"  vec3 C3 = vec3(0.95, 0.80, 0.60) * 0.08;",
+"  float n1 = dot(N, L1);",
+"  float w = uWrap;",
+"  float d1 = clamp((n1 + w) / (1.0 + w), 0.0, 1.0);",
+"  float d2 = clamp((dot(N, L2) + w) / (1.0 + w), 0.0, 1.0);",
+"  float d3 = clamp((dot(N, L3) + w) / (1.0 + w), 0.0, 1.0);",
+"  float term = 1.0 - smoothstep(0.0, 0.45, abs(n1));",
+"  vec3 sss = vec3(1.0, 0.42, 0.30) * term * uSSS * 0.30;",   /* subsurface warm spill */
+"  vec3 amb = mix(vec3(0.20, 0.18, 0.17), vec3(0.36, 0.42, 0.48), 0.5 + 0.5 * N.y);",
+"  vec3 lit = C1 * d1 * 0.92 + C2 * d2 + C3 * d3 + amb + sss;",
+"  vec3 col = uAlbedo * lit;",
+"  vec3 H = normalize(L1 + V);",
+"  float sp = pow(max(dot(N, H), 0.0), uSpecPow) * uSpec * smoothstep(-0.1, 0.3, n1);",
+"  col += C1 * sp;",
+"  float fr = pow(1.0 - max(dot(N, V), 0.0), 3.0);",
+"  col += uSheen * fr * vec3(0.75, 0.88, 1.0) * 0.35;",
+"  col *= 1.0 - uAO * max(0.0, -N.y);",
+"  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);",
+"}"
+].join("\n");
+
+var FS_OUT = [
+"precision mediump float;",
+"uniform vec3 uColor;",
+"void main(){ gl_FragColor = vec4(uColor, 1.0); }"
+].join("\n");
+
+function compileSh(type,src){
+  var s=gl.createShader(type);
+  gl.shaderSource(s,src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function linkProg(vs,fs){
+  var p=gl.createProgram();
+  gl.attachShader(p, compileSh(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compileSh(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.bindAttribLocation(p, 1, 'aNrm');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+var progLit = linkProg(VS, FS_LIT);
+var progOut = linkProg(VS, FS_OUT);
+function U(p,name){
+  if (!p.uc) p.uc={};
+  if (!(name in p.uc)) p.uc[name]=gl.getUniformLocation(p,name);
+  return p.uc[name];
+}
+
+gl.enableVertexAttribArray(0);
+gl.enableVertexAttribArray(1);
+gl.clearColor(0xE8/255, 0xF1/255, 0xF8/255, 1);
+
+function drawMesh(m){
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.vb);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ib);
+  gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+}
+
+function resize(){
+  var dpr=Math.min(window.devicePixelRatio||1, 2);
+  var cw=canvas.clientWidth||720, ch=canvas.clientHeight||900;
+  var w=Math.max(1,Math.round(cw*dpr)), h=Math.max(1,Math.round(ch*dpr));
+  if (canvas.width!==w || canvas.height!==h){ canvas.width=w; canvas.height=h; }
+  gl.viewport(0,0,w,h);
+}
+
+function setSkin(p){
+  gl.uniform3f(U(p,'uAlbedo'), 0.98, 0.82, 0.72);
+  gl.uniform1f(U(p,'uSpec'), 0.10);
+  gl.uniform1f(U(p,'uSpecPow'), 36.0);
+  gl.uniform1f(U(p,'uWrap'), 0.30);
+  gl.uniform1f(U(p,'uSheen'), 0.55);
+  gl.uniform1f(U(p,'uSSS'), 1.0);
+  gl.uniform1f(U(p,'uAO'), 0.25);
+}
+function setFabric(p){
+  gl.uniform3f(U(p,'uAlbedo'), 0.90, 0.30, 0.34);
+  gl.uniform1f(U(p,'uSpec'), 0.34);
+  gl.uniform1f(U(p,'uSpecPow'), 16.0);
+  gl.uniform1f(U(p,'uWrap'), 0.15);
+  gl.uniform1f(U(p,'uSheen'), 0.25);
+  gl.uniform1f(U(p,'uSSS'), 0.0);
+  gl.uniform1f(U(p,'uAO'), 0.35);
+}
+
+var t0=performance.now();
+
+function frame(now){
+  var t=(now-t0)/1000;
+  resize();
+
+  // gentle camera drift; framing (vertical span and chest-height look-at) is held
+  var eye=[1.0*Math.sin(t*0.05), CY, D];
+  var view=mLook(eye, [0,CY,0], [0,1,0]);
+  var proj=mPersp(FOVY, canvas.width/canvas.height, 10, 1000);
+  var vp=mMul(proj, view);
+
+  // idle body motion: slow turn, weight shift, roll, breathing (all about the frame centre)
+  var yaw=0.085*Math.sin(t*0.11);
+  var roll=0.010*Math.sin(t*0.17);
+  var sway=0.22*Math.sin(t*0.23);
+  var breath=1+0.0045*Math.sin(t*1.6);
+  var model=mMul(mTrans(sway,0,0),
+    mMul(mTrans(0,CY,0),
+    mMul(mRotZ(roll),
+    mMul(mRotY(yaw),
+    mMul(mScale(1,breath,1), mTrans(0,-CY,0))))));
+
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+
+  // pass 1: anime-style inked silhouette (inverted hull)
+  gl.useProgram(progOut);
+  gl.uniformMatrix4fv(U(progOut,'uVP'), false, vp);
+  gl.uniformMatrix4fv(U(progOut,'uModel'), false, model);
+  gl.uniform1f(U(progOut,'uOutline'), 0.07);
+  gl.uniform3f(U(progOut,'uColor'), 0.42, 0.22, 0.22);
+  gl.enable(gl.CULL_FACE);
+  gl.cullFace(gl.FRONT);
+  drawMesh(MT);
+  drawMesh(ML);
+  gl.disable(gl.CULL_FACE);
+
+  // pass 2: lit skin and fabric
+  gl.useProgram(progLit);
+  gl.uniformMatrix4fv(U(progLit,'uVP'), false, vp);
+  gl.uniformMatrix4fv(U(progLit,'uModel'), false, model);
+  gl.uniform1f(U(progLit,'uOutline'), 0.0);
+  gl.uniform3f(U(progLit,'uCam'), eye[0], eye[1], eye[2]);
+
+  setSkin(progLit);
+  drawMesh(MT);
+  drawMesh(ML);
+
+  setFabric(progLit);
+  gl.enable(gl.POLYGON_OFFSET_FILL);
+  gl.polygonOffset(-1, -1);
+  drawMesh(MF);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

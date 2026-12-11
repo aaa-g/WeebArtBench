@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Beach Torso</title>
+<style>html,body,canvas{width:100%;height:100%;margin:0;display:block;overflow:hidden;background:#E8F1F8}</style></head><body><canvas aria-label="Sunlit three-dimensional swimwear portrait"></canvas><script>
+'use strict';
+const canvas=document.querySelector('canvas'), gl=canvas.getContext('webgl',{alpha:false,antialias:true});
+const pi=Math.PI, {sin,cos,sqrt,exp,abs,min,max,pow}=Math;
+const sat=t=>min(1,max(0,t)),mix=(a,b,t)=>a+(b-a)*t;
+function smooth(a,b,x){let t=sat((x-a)/(b-a));return t*t*(3-2*t)}
+const sub=(a,b)=>a.map((x,i)=>x-b[i]), add=(a,b)=>a.map((x,i)=>x+b[i]),mul=(a,k)=>a.map(x=>x*k),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>mul(a,1/(Math.hypot(...a)||1));
+function program(type,source){const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
+const prog=gl.createProgram();gl.attachShader(prog,program(gl.VERTEX_SHADER,`
+attribute vec3 p,n;attribute vec2 uv;attribute float mat;
+uniform float time,aspect;varying vec3 P,N;varying vec2 U;varying float M;
+void main(){vec3 q=p;float b=sin(time*.82)*.004;q.z+=b*exp(-2.*(q.y-.45)*(q.y-.45));float a=.118+.009*sin(time*.32);mat2 r=mat2(cos(a),-sin(a),sin(a),cos(a));q.xz=r*q.xz;N=n;N.xz=r*N.xz;P=q;U=uv;M=mat;float d=6.8-q.z;float h=1.39*max(1.,.68/aspect);gl_Position=vec4((q.x-.021)*6.65/(aspect*h),(q.y-.102)*6.65/h,d*1.03-.35,d);}`));
+gl.attachShader(prog,program(gl.FRAGMENT_SHADER,`
+precision highp float;varying vec3 P,N;varying vec2 U;varying float M;
+float band(float x,float w){return 1.-smoothstep(w,w+.026,abs(x));}
+float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.545);}
+void main(){vec3 n=normalize(N),v=normalize(vec3(0.,.10,6.8)-P),l=normalize(vec3(-.63,.79,.70)),h=normalize(l+v);
+float nl=dot(n,l),nv=max(0.,dot(n,v)),spec=max(0.,dot(n,h));
+vec3 col;float y=P.y,x=abs(P.x-.035);
+if(M<.5){
+float warm=.4*exp(-22.*(y-1.)*(y-1.))+.24*exp(-20.*(x-.79)*(x-.79));
+vec3 albedo=mix(vec3(.984,.755,.635),vec3(.965,.637,.544),warm);
+float localX=abs(P.x-.118*P.z-.018);
+float lower=.133-.052*sin(clamp((localX-.07)/.64,0.,1.)*3.14159)+.054*smoothstep(.43,.74,localX);
+float ao=1.-.19*exp(-pow((y-lower+.023)/.043,2.))*smoothstep(.05,.18,localX)*(1.-smoothstep(.60,.75,localX))*smoothstep(.18,.37,P.z);
+ao-=.095*exp(-pow((localX-(.48-.92*(y-.99)))/.033,2.))*smoothstep(.89,.97,y)*(1.-smoothstep(1.18,1.27,y))*smoothstep(.05,.2,P.z);
+col=albedo*(vec3(.69,.72,.77)+vec3(.36,.315,.258)*nl)*ao;
+col+=vec3(.095,.076,.060)*pow(spec,16.)+vec3(.056,.048,.036)*pow(spec,64.);
+col+=vec3(.027,.013,.007)*pow(1.-nv,2.);
+float belly=exp(-pow((P.x-.04)/.036,2.)-pow((y+1.105)/.055,2.))*smoothstep(.1,.28,P.z);
+col*=1.-.27*belly;
+}else if(M<1.5){
+vec2 t=vec2((P.x+.23*P.z)*7.8,(P.y+.07*P.z)*11.);float wave=0.;
+for(int j=0;j<3;j++){float row=floor(t.y)-float(j);vec2 c=vec2(fract(t.x+row*.5)-.5,t.y-row);float d=length(c*vec2(1.,.54));float ring=band(d-.48,.007)+band(d-.37,.006)+band(d-.26,.005);wave=mix(wave,min(ring,1.),step(d,.505));}
+vec3 base=mix(vec3(.063,.243,.299),vec3(.48,.735,.693),wave*.85);
+float weave=sin(U.x*1500.)*sin(U.y*1600.);col=base*(.76+.26*nl)+.007*weave+.044*pow(spec,32.);
+}else if(M<2.5){col=vec3(.061,.237,.282)*(.76+.31*nl)+.065*pow(spec,24.);}
+else if(M<3.5){col=vec3(.99,.858,.652)*(.8+.24*nl);}
+else if(M<4.5){col=vec3(.78,.48,.19)*(.55+.48*nl)+vec3(.7,.58,.38)*pow(spec,18.);}
+else{float silk=.5+.5*cos(U.x*6.283*17.+sin(U.y*9.)*.6);
+col=mix(vec3(.109,.067,.077),vec3(.255,.135,.122),silk*.48+.25)*(.80+.27*nl)+vec3(.14,.078,.066)*pow(max(0.,1.-abs(dot(n,h)-.83)*2.8),8.);}
+col+=(hash(gl_FragCoord.xy)-.5)*.003;gl_FragColor=vec4(col,1.);}`));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);
+const draws=[];function upload(verts,indices){let buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);let ib=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);draws.push([buf,ib,indices.length])}
+function patch(nx,ny,fn,material,orientation=1){let vs=[],idx=[];for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){let u=i/nx,v=j/ny,p=fn(u,v),du=sub(fn(min(1,u+.0003),v),fn(max(0,u-.0003),v)),dv=sub(fn(u,min(1,v+.0003)),fn(u,max(0,v-.0003)));vs.push(...p,...mul(unit(cross(du,dv)),orientation),u,v,material);let k=j*(nx+1)+i;if(i&&j)idx.push(k-nx-2,k-nx-1,k,k-nx-2,k,k-1)}upload(vs,idx)}
+// A cubic loft carries the ribcage, waist, trapezius and neck.
+const rows=[[-1.8,.83,.48],[-1.38,.738,.43],[-1.06,.666,.395],[-.68,.604,.366],[-.39,.63,.393],[.03,.725,.448],[.48,.77,.424],[.76,.805,.374],[.99,.839,.323],[1.07,.788,.298],[1.12,.623,.269],[1.18,.402,.238],[1.25,.279,.227],[1.36,.245,.226],[1.72,.253,.24]];
+function profile(y,c){let i=0;while(i<rows.length-2&&y>rows[i+1][0])i++;let a=rows[i],b=rows[i+1],p=rows[max(0,i-1)],q=rows[min(rows.length-1,i+2)],d=b[0]-a[0],t=sat((y-a[0])/d);return mix(a[c],b[c],t*t*(3-2*t))+d*t*(1-t)*((1-t)*(b[c]-p[c])/(b[0]-p[0])-t*(q[c]-a[c])/(q[0]-a[0]))}
+function center(y){return .027*sin(2*y)-.013*y}
+function relief(x,y){let a=abs(x),g=(v)=>exp(-min(60,v*v)),breastY=.395+.075*(a-.35)+.008*Math.sign(x);
+let by=y-breastY;let chest=.324*exp(-pow(abs((a-.362)/.305),2.45)-pow(abs(by/(by<0?.282:.43)),2.25));
+let collar=.984+.102*sin(min(1,a/.78)*2.4)-.025*a;
+return chest+.030*g((y-collar)/.044)*smooth(.045,.21,a)*(1-smooth(.67,.86,a))-.027*g((y-.984)/.06)*g(a/.09)+.025*g((a-(.09+(y-1.)*.51))/.032)*smooth(.98,1.21,y)
++.029*g((a-.218)/.145)*g((y+.62)/.56)-.012*g(a/.059)*g((y+.56)/.59)+.028*g((y+1.29)/.32)*g(a/.43)-.061*g((x-.001)/.038)*g((y+1.105)/.053)+.019*g((y+.19+.22*(1-a/.65))/.085)*g((a-.35)/.23)}
+function torso(t,y){let c=cos(t),x=profile(y,1)*sin(t);return [x+center(y),y,profile(y,2)*c+max(0,c)*relief(x,y)]}
+// Sample a smooth union at the shoulder so the deltoid flows into the upper arm.
+const nx=99,ny=130,nz=54,dx=.026,dy=.026,dz=.027,ox=-1.274,oy=-1.70,oz=-.58;
+let field=new Float32Array(nx*ny*nz),cell=new Int32Array(field.length),stride=nx*ny;
+for(let j=0;j<ny;j++){let y=oy+j*dy,w=profile(y,1),r=profile(y,2),ax=.789+.201*sat((1.03-y)/1.26)+.048*sat(-y),armR=.201+.040*exp(-pow((y-.86)/.22,2))+.016*exp(-pow((y-.37)/.27,2))-.044*exp(-pow((y+.44)/.26,2))-.05*sat((-y-.70)/.75);
+for(let i=0;i<nx;i++){let x=ox+i*dx-center(y),lift=relief(x,y),arx=abs(x-ax*Math.sign(x)),cap=max(0,y-.873);for(let k=0;k<nz;k++){let z=oz+k*dz;let body=(Math.hypot(x/w,z/(r+(z>0?lift:0)))-1)*r,arm=Math.hypot(arx,(z+.04+.055*sat(-y))*.95,cap*1.05)-armR;let h=max(.0,.12-abs(body-arm))/.12;field[i+j*nx+k*stride]=min(body,arm)-.030*h*h}}}
+let verts=[],inds=[],offset=[0,1,nx,nx+1,stride,stride+1,stride+nx,stride+nx+1];
+for(let k=0;k<nz-1;k++)for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){let id=i+j*nx+k*stride,F=offset.map(d=>field[id+d]);if(F.every(x=>x>0)||F.every(x=>x<=0))continue;let pos=[0,0,0],cnt=0;for(let b=0;b<8;b++)for(let a=0;a<3;a++){let bit=1<<a;if(b&bit)continue;let end=b|bit;if((F[b]<0)==(F[end]<0))continue;let t=F[b]/(F[b]-F[end]);for(let d=0;d<3;d++)pos[d]+=((b>>d)&1)+(a==d?t:0);cnt++}
+let n=unit([(F[1]+F[3]+F[5]+F[7]-F[0]-F[2]-F[4]-F[6])/dx,(F[2]+F[3]+F[6]+F[7]-F[0]-F[1]-F[4]-F[5])/dy,(F[4]+F[5]+F[6]+F[7]-F[0]-F[1]-F[2]-F[3])/dz]);cell[id]=verts.length/9;verts.push(ox+(i+pos[0]/cnt)*dx,oy+(j+pos[1]/cnt)*dy,oz+(k+pos[2]/cnt)*dz,...n,0,0,0);
+if(i&&j&&k)for(let a=0;a<3;a++){let bit=1<<a;if((F[0]<0)==(F[bit]<0))continue;let st=[1,nx,stride],b=st[(a+1)%3],c=st[(a+2)%3];inds.push(cell[id],cell[id-b],cell[id-b-c],cell[id],cell[id-b-c],cell[id-c])}}
+upload(verts,inds);
+function cord(path,r,mat,len=64,wide=1){patch(12,len,(u,v)=>{let p=path(v),t=unit(sub(path(min(1,v+.001)),path(max(0,v-.001)))),s=unit(cross(t,abs(t[2])>.94?[0,1,0]:[0,0,1])),n=cross(t,s),a=u*2*pi;return add(p,add(mul(s,r*wide*cos(a)),mul(n,r*sin(a))))},mat)}
+function skinPoint(t,y,d){let p=torso(t,y),n=unit(cross(sub(torso(t+.001,y),torso(t-.001,y)),sub(torso(t,y+.001),torso(t,y-.001))));return add(p,mul(n,d))}
+for(let s of [-1,1]){
+function cup(u,v){let l=mix(.087,.644,pow(v,.94)),r=mix(1.325,.711,pow(v,1.29));let t=mix(l,r,u),base=.141-.063*sin(pi*u)+.074*u,top=.889+.006*cos(u*pi);let y=mix(base,top,v),fold=.011*sin(34*u+3*v)*exp(-v*8)*sin(pi*u);return skinPoint(s*t,y,.014+fold+.008*sin(pi*u)*sin(pi*v))}
+patch(60,64,cup,1,s);
+cord(u=>cup(u,0),.015,2);cord(u=>cup(u,.019),.0038,3);
+for(let edge of [0,1]){cord(v=>cup(edge,v),.0105,2);cord(v=>cup(edge?.985:.015,v),.003,3)}
+let top=cup(.5,1),points=[top,[s*.476,1.00,.349],[s*.335,1.147,.229],[s*.271,1.255,.105],[s*.244,1.33,-.053],[s*.175,1.32,-.193]];
+function spline(points,t){let u=min(t*(points.length-1),points.length-1-.000001),i=Math.floor(u),f=u-i;return points[i].map((v,c)=>{let a=points[max(0,i-1)][c],b=points[i+1][c],d=points[min(points.length-1,i+2)][c];return .5*(2*v+(-a+b)*f+(2*a-5*v+4*b-d)*f*f+(-a+3*v-3*b+d)*f*f*f)})}
+cord(t=>spline(points,t),.0145,2,56,1.3);
+cord(t=>skinPoint(s*mix(1.28,pi,t),.208+.037*sin(t*pi),.014),.016,2);
+let start=cup(0,.023);cord(t=>[mix(start[0],s*.031,t),mix(start[1],.155,t),mix(start[2],.496,t)],.010,2);
+}
+cord(t=>[.005+.038*cos(2*pi*t),.154+.037*sin(2*pi*t),.496],.0075,4,48);
+// Tapered swept locks overlap behind the shoulders.
+for(let s of [-1,1])for(let i=0;i<(s<0?9:6);i++){
+let length=.67+.47*(.5+.5*sin(i*2.22+s));
+patch(20,52,(u,v)=>{let a=2*pi*u,end=pow(1-v,.62),x=s*(.255+i*.027+.19*sin(v*2.7)+.065*sin(7*v+i*.25)*v),y=1.86-length*v,z=-.20-i*.009+.077*sin(3.6*v+i*.2);
+return [x+.086*cos(a)*end,y,z+.052*sin(a)*end]},5,-1)}
+// A few loose, flattened locks curl forward over the near shoulder.
+for(let j=0;j<4;j++){
+patch(20,90,(u,v)=>{let a=2*pi*u,taper=pow(1-v,.83),x=-.48-.15*sin(pi*v*1.36)-.029*sin(9*v)+.023*j,
+y=1.76-(.94-.035*j)*v,z=.105+.275*smooth(.18,.88,v)+.008*j;
+return [x+.051*cos(a)*taper,y,z+.025*sin(a)*taper]},5,1)}
+const attrs=['p','n','uv','mat'].map(k=>gl.getAttribLocation(prog,k));attrs.forEach(a=>gl.enableVertexAttribArray(a));const tm=gl.getUniformLocation(prog,'time'),asp=gl.getUniformLocation(prog,'aspect');gl.enable(gl.DEPTH_TEST);gl.clearColor(232/255,241/255,248/255,1);
+function draw(ms){let dpr=min(devicePixelRatio||1,2),w=max(1,Math.round(canvas.clientWidth*dpr)),h=max(1,Math.round(canvas.clientHeight*dpr));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}gl.viewport(0,0,w,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform1f(tm,ms*.001);gl.uniform1f(asp,w/h);for(let [vb,ib,count] of draws){gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);for(let i=0;i<4;i++)gl.vertexAttribPointer(attrs[i],[3,3,2,1][i],gl.FLOAT,false,36,[0,12,24,32][i]);gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,0)}requestAnimationFrame(draw)}draw(0);
+</script></body></html>

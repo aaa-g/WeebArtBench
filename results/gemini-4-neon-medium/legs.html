@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title></title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #F5F5F7;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #F5F5F7;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('c');
+  const gl = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    depth: true,
+    stencil: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: false
+  });
+  if (!gl) return;
+
+  // Background #F5F5F7
+  const BG_R = 245 / 255;
+  const BG_G = 245 / 255;
+  const BG_B = 247 / 255;
+
+  // =========================================================================
+  // Math utilities (column-major 4x4 matrices, vectors, splines)
+  // =========================================================================
+  const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const gauss = (x, mu, sigma) => {
+    const d = (x - mu) / sigma;
+    return Math.exp(-0.5 * d * d);
+  };
+  const angDiff = (a, b) => {
+    let d = (a - b) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  };
+
+  function v3Sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+  function v3Add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+  function v3Scale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+  function v3Dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function v3Cross(a, b) {
+    return [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0]
+    ];
+  }
+  function v3Norm(a) {
+    const l = Math.hypot(a[0], a[1], a[2]) || 1;
+    return [a[0] / l, a[1] / l, a[2] / l];
+  }
+
+  function mat4Perspective(fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy * 0.5);
+    const nf = 1 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0
+    ]);
+  }
+
+  function mat4Ortho(l, r, b, t, n, f) {
+    const rl = 1 / (r - l);
+    const tb = 1 / (t - b);
+    const nf = 1 / (n - f);
+    return new Float32Array([
+      2 * rl, 0, 0, 0,
+      0, 2 * tb, 0, 0,
+      0, 0, 2 * nf, 0,
+      -(r + l) * rl, -(t + b) * tb, (f + n) * nf, 1
+    ]);
+  }
+
+  function mat4LookAt(eye, center, up) {
+    const z = v3Norm(v3Sub(eye, center));
+    const x = v3Norm(v3Cross(up, z));
+    const y = v3Cross(z, x);
+    return new Float32Array([
+      x[0], y[0], z[0], 0,
+      x[1], y[1], z[1], 0,
+      x[2], y[2], z[2], 0,
+      -v3Dot(x, eye), -v3Dot(y, eye), -v3Dot(z, eye), 1
+    ]);
+  }
+
+  function mat4Mul(a, b) {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+      out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+      out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+      out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    return out;
+  }
+
+  // Catmull-Rom 3D spline evaluation with clamped endpoints
+  function evalSpline(pts, t) {
+    const n = pts.length - 1;
+    const s = clamp(t, 0, 1) * n;
+    const i = Math.min(Math.floor(s), n - 1);
+    const u = s - i;
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(n, i + 2)];
+    const u2 = u * u, u3 = u2 * u;
+    const res = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      res[k] = 0.5 * (
+        (2 * p1[k]) +
+        (-p0[k] + p2[k]) * u +
+        (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * u2 +
+        (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * u3
+      );
+    }
+    return res;
+  }
+
+  // =========================================================================
+  // Anatomical pose & procedural geometry
+  // =========================================================================
+  // Standing right leg (side = -1, viewer's left)
+  const rightLegPts = [
+    [-0.082, 0.040,  0.004], // ankle base
+    [-0.083, 0.140, -0.004], // lower shin
+    [-0.086, 0.330, -0.012], // calf
+    [-0.088, 0.495, -0.006], // knee
+    [-0.092, 0.720,  0.002], // mid-upper thigh
+    [-0.093, 0.925,  0.000]  // hip
+  ];
+
+  // Relaxed left leg (side = +1, viewer's right, knee softly bent forward)
+  const leftLegPts = [
+    [ 0.142, 0.045, -0.052], // ankle relaxed back & out
+    [ 0.130, 0.150, -0.025], // lower shin
+    [ 0.116, 0.335,  0.018], // calf
+    [ 0.104, 0.492,  0.062], // softly bent knee forward
+    [ 0.098, 0.715,  0.028], // mid-upper thigh
+    [ 0.094, 0.912,  0.005]  // slightly lowered hip (contrapposto)
+  ];
+
+  // Stocking top & welt parameters in leg parameter t (0 = ankle, 1 = hip)
+  const WELT_BOT = 0.714;
+  const WELT_TOP = 0.752;
+
+  function legCenter(side, t) {
+    return evalSpline(side < 0 ? rightLegPts : leftLegPts, t);
+  }
+
+  function legFrame(side, t) {
+    const dt = 0.0025;
+    const p0 = legCenter(side, Math.max(0, t - dt));
+    const p1 = legCenter(side, Math.min(1, t + dt));
+    const up = v3Norm(v3Sub(p1, p0));
+
+    // Natural outward rotation along the leg
+    const yawDeg = side < 0
+      ? lerp(6.0, 2.0, smoothstep(0.0, 0.85, t))
+      : lerp(14.5, 4.0, smoothstep(0.0, 0.85, t));
+    const yaw = (yawDeg * Math.PI / 180) * side;
+    const refFwd = [Math.sin(yaw), 0, Math.cos(yaw)];
+
+    // Lateral (outer) direction: +side along X rotated by yaw
+    let lateral = v3Norm(v3Cross(up, refFwd));
+    if (lateral[0] * side < 0) lateral = v3Scale(lateral, -1);
+    const fwd = v3Norm(v3Cross(lateral, up));
+    // Ensure fwd points generally +Z
+    const fwdFixed = fwd[2] < 0 ? v3Scale(fwd, -1) : fwd;
+    return { up, lateral, fwd: fwdFixed };
+  }
+
+  // Sculpted anatomical cross-section of an adult anime woman's leg
+  // theta = 0: front, +PI/2: outer/lateral, -PI/2: inner/medial, +-PI: back
+  function legRadius(side, t, theta) {
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+
+    // Base smooth longitudinal taper from slender ankle to sculpted thigh
+    let rBase = 0.0325;
+    // Lower shin & calf swell
+    rBase += 0.0225 * gauss(t, 0.345, 0.125);
+    // Slight narrowing just below/above knee
+    rBase -= 0.0028 * gauss(t, 0.455, 0.042);
+    // Knee structural breadth
+    rBase += 0.0175 * gauss(t, 0.510, 0.085);
+    // Thigh taper up to hip
+    rBase += 0.0525 * smoothstep(0.46, 0.96, t);
+    rBase += 0.0095 * gauss(t, 0.74, 0.14);
+
+    // Elliptical aspect ratio (front-back vs side-to-side)
+    const rxScale = lerp(0.88, 1.02, smoothstep(0.08, 0.78, t))
+                  + 0.06 * gauss(t, 0.90, 0.12);
+    const rzScale = lerp(1.10, 0.98, smoothstep(0.06, 0.75, t))
+                  + 0.05 * gauss(t, 0.34, 0.10);
+
+    let r = rBase / Math.hypot(s / rxScale, c / rzScale);
+
+    // --- Ankle details (Achilles tendon + malleoli) ---
+    const ankleMask = gauss(t, 0.055, 0.055);
+    // Achilles tendon ridge at back
+    r += 0.0038 * gauss(t, 0.085, 0.065) * Math.exp(-Math.pow(angDiff(theta, Math.PI) / 0.36, 2));
+    // Flanking hollows beside Achilles
+    r -= 0.0026 * gauss(t, 0.08, 0.055) * (
+      Math.exp(-Math.pow(angDiff(theta, 2.38) / 0.34, 2)) +
+      Math.exp(-Math.pow(angDiff(theta, -2.38) / 0.34, 2))
+    );
+    // Subtle medial/lateral ankle bone contour
+    r += 0.0022 * ankleMask * Math.exp(-Math.pow(angDiff(theta, -1.52) / 0.42, 2));
+    r += 0.0018 * gauss(t, 0.04, 0.045) * Math.exp(-Math.pow(angDiff(theta, 1.55) / 0.42, 2));
+
+    // --- Calf muscles (gastrocnemius + anterior shin crest) ---
+    // Medial head: fuller, slightly lower
+    r += 0.0082 * gauss(t, 0.325, 0.082) * Math.exp(-Math.pow(angDiff(theta, -2.28) / 0.62, 2));
+    // Lateral head: sleeker, slightly higher
+    r += 0.0074 * gauss(t, 0.372, 0.088) * Math.exp(-Math.pow(angDiff(theta, 2.22) / 0.64, 2));
+    // Posterior calf sweep
+    r += 0.0068 * gauss(t, 0.345, 0.095) * Math.exp(-Math.pow(angDiff(theta, Math.PI) / 0.75, 2));
+    // Subtle anterior tibia (shin) ridge
+    r += 0.0026 * gauss(t, 0.28, 0.14) * Math.exp(-Math.pow(angDiff(theta, -0.08) / 0.34, 2));
+
+    // --- Knee structure (patella, patellar tendon, flanking hollows, popliteal fossa) ---
+    // Patella (kneecap) soft oval pad
+    const patellaBoost = side > 0 ? 1.15 : 1.0; // slightly more defined on bent knee
+    r += 0.0052 * patellaBoost * gauss(t, 0.512, 0.029) * Math.exp(-Math.pow(angDiff(theta, 0.0) / 0.46, 2));
+    // Patellar tendon ridge below kneecap
+    r += 0.0026 * gauss(t, 0.468, 0.025) * Math.exp(-Math.pow(angDiff(theta, 0.0) / 0.22, 2));
+    // Soft dimples flanking lower patella
+    r -= 0.0024 * gauss(t, 0.486, 0.024) * (
+      Math.exp(-Math.pow(angDiff(theta, 0.48) / 0.28, 2)) +
+      Math.exp(-Math.pow(angDiff(theta, -0.48) / 0.28, 2))
+    );
+    // Medial femoral condyle subtle fullness
+    r += 0.0034 * gauss(t, 0.525, 0.040) * Math.exp(-Math.pow(angDiff(theta, -1.40) / 0.55, 2));
+    // Popliteal fossa (soft hollow behind knee)
+    r -= 0.0052 * gauss(t, 0.502, 0.036) * Math.exp(-Math.pow(angDiff(theta, Math.PI) / 0.52, 2));
+    // Subtle hamstring tendons flanking back of knee
+    r += 0.0020 * gauss(t, 0.515, 0.048) * (
+      Math.exp(-Math.pow(angDiff(theta, 2.42) / 0.28, 2)) +
+      Math.exp(-Math.pow(angDiff(theta, -2.42) / 0.28, 2))
+    );
+
+    // --- Thigh anatomy (quadriceps, vastus medialis, outer hip sweep, inner taper) ---
+    // Anterior quadriceps (rectus femoris) smooth fullness
+    r += 0.0068 * gauss(t, 0.69, 0.135) * Math.exp(-Math.pow(angDiff(theta, 0.05) / 0.78, 2));
+    // Vastus medialis (teardrop just above inner knee)
+    r += 0.0036 * gauss(t, 0.585, 0.052) * Math.exp(-Math.pow(angDiff(theta, -0.78) / 0.52, 2));
+    // Outer thigh & hip curve
+    r += 0.0095 * gauss(t, 0.80, 0.14) * Math.exp(-Math.pow(angDiff(theta, 1.55) / 0.82, 2));
+    // Inner thigh fullness (carefully tapered to avoid overlap)
+    r += 0.0050 * gauss(t, 0.79, 0.115) * Math.exp(-Math.pow(angDiff(theta, -1.48) / 0.72, 2));
+    // Posterior thigh & gluteal transition (under skirt)
+    r += 0.0110 * smoothstep(0.76, 0.98, t) * Math.exp(-Math.pow(angDiff(theta, Math.PI) / 0.95, 2));
+
+    // --- Stocking welt soft-tissue compression & gentle pillowing ---
+    // Slight uniform elastic compression inside the welt band
+    const inWelt = smoothstep(WELT_BOT - 0.006, WELT_BOT + 0.007, t) *
+                   (1.0 - smoothstep(WELT_TOP - 0.006, WELT_TOP + 0.006, t));
+    // Very subtle inward grip + tiny cloth edge thickness
+    const weltEdge = gauss(t, WELT_TOP, 0.0032) + 0.7 * gauss(t, WELT_BOT, 0.0035);
+    // Soft tissue pillowing just above the welt on the bare thigh
+    const softBulge = gauss(t, WELT_TOP + 0.016, 0.0155) * smoothstep(WELT_TOP - 0.003, WELT_TOP + 0.008, t);
+    // Slightly softer compression on outer/back/inner soft tissue than front bone
+    const tissueSoftness = 0.85 + 0.25 * (1.0 - Math.max(0, c));
+    r += (-0.00175 * inWelt + 0.00195 * softBulge) * tissueSoftness;
+    r += 0.00052 * weltEdge;
+
+    return r;
+  }
+
+  function evalLegPos(side, t, theta) {
+    const center = legCenter(side, t);
+    const { lateral, fwd } = legFrame(side, t);
+    const r = legRadius(side, t, theta);
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    return [
+      center[0] + fwd[0] * (c * r) + lateral[0] * (s * r),
+      center[1] + fwd[1] * (c * r) + lateral[1] * (s * r),
+      center[2] + fwd[2] * (c * r) + lateral[2] * (s * r)
+    ];
+  }
+
+  // =========================================================================
+  // Mesh builder (positions, normals, uvs, meta, indices)
+  // =========================================================================
+  function createMeshBuilder() {
+    const pos = [];
+    const norm = [];
+    const uv = [];
+    const meta = []; // (materialId, aoOrValley, legSide, extra)
+    const idx = [];
+    let vCount = 0;
+
+    function pushVert(p, n, u, m) {
+      pos.push(p[0], p[1], p[2]);
+      norm.push(n[0], n[1], n[2]);
+      uv.push(u[0], u[1]);
+      meta.push(m[0], m[1], m[2], m[3]);
+      return vCount++;
+    }
+
+    function pushTri(a, b, c) {
+      idx.push(a, b, c);
+    }
+
+    return { pos, norm, uv, meta, idx, pushVert, pushTri };
+  }
+
+  function buildLegMesh(mb, side) {
+    // Non-uniform t spacing: extra density near knee & stocking welt
+    const tList = [];
+    const baseSteps = 160;
+    for (let i = 0; i <= baseSteps; i++) {
+      tList.push(i / baseSteps);
+    }
+    // Refine around welt band for razor-sharp compression curvature
+    for (let i = 0; i <= 28; i++) {
+      tList.push(lerp(WELT_BOT - 0.025, WELT_TOP + 0.045, i / 28));
+    }
+    tList.sort((a, b) => a - b);
+    // Deduplicate very close t values
+    const ts = [tList[0]];
+    for (let i = 1; i < tList.length; i++) {
+      if (tList[i] - ts[ts.length - 1] > 0.0012) ts.push(tList[i]);
+    }
+
+    const nT = ts.length;
+    const nTh = 76;
+    const dt = 0.0014;
+    const dTh = 0.003;
+    const startVert = mb.pos.length / 3;
+
+    // Check orientation sign once so normals always point outward
+    const testP = evalLegPos(side, 0.5, 0.0);
+    const testC = legCenter(side, 0.5);
+    const testPt = evalLegPos(side, 0.5 + dt, 0.0);
+    const testPth = evalLegPos(side, 0.5, dTh);
+    const testN = v3Cross(v3Sub(testPth, testP), v3Sub(testPt, testP));
+    const flip = v3Dot(testN, v3Sub(testP, testC)) < 0 ? -1 : 1;
+
+    for (let i = 0; i < nT; i++) {
+      const t = ts[i];
+      const t0 = Math.max(0, t - dt);
+      const t1 = Math.min(1, t + dt);
+      for (let j = 0; j <= nTh; j++) {
+        const u = j / nTh;
+        const theta = u * Math.PI * 2;
+        const p = evalLegPos(side, t, theta);
+        const pT0 = evalLegPos(side, t0, theta);
+        const pT1 = evalLegPos(side, t1, theta);
+        const pTh0 = evalLegPos(side, t, theta - dTh);
+        const pTh1 = evalLegPos(side, t, theta + dTh);
+
+        const dT = v3Sub(pT1, pT0);
+        const dThV = v3Sub(pTh1, pTh0);
+        let n = v3Norm(v3Cross(dThV, dT));
+        if (flip < 0) n = v3Scale(n, -1);
+
+        // Material 0.0 = leg (skin + sheer stocking)
+        mb.pushVert(p, n, [theta, t], [0.0, 1.0, side, 0.0]);
+      }
+    }
+
+    const stride = nTh + 1;
+    for (let i = 0; i < nT - 1; i++) {
+      for (let j = 0; j < nTh; j++) {
+        const a = startVert + i * stride + j;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        if (flip > 0) {
+          mb.pushTri(a, b, d);
+          mb.pushTri(a, d, c);
+        } else {
+          mb.pushTri(a, d, b);
+          mb.pushTri(a, c, d);
+        }
+      }
+    }
+  }
+
+  // Smooth pelvis / hip core & tucked blouse at top of frame
+  function buildTorsoCore(mb) {
+    const nY = 48;
+    const nTh = 72;
+
+    function torsoPos(v, theta) {
+      // v = 0 at y = 0.82 (deep under skirt), v = 1 at y = 1.15 (above waist/top of frame)
+      const y = lerp(0.82, 1.15, v);
+      // Subtle contrapposto hip shift
+      const cx = lerp(0.002, -0.006, smoothstep(0.0, 0.75, v));
+      const cz = lerp(0.002, 0.006, smoothstep(0.0, 0.8, v));
+
+      // Radius profile: hips -> waist -> slight lower ribcage
+      const hipFlare = gauss(y, 0.89, 0.085);
+      const waistPinch = gauss(y, 1.055, 0.068);
+      let rx = 0.148 + 0.028 * hipFlare - 0.042 * waistPinch + 0.010 * smoothstep(1.06, 1.15, y);
+      let rz = 0.105 + 0.022 * hipFlare - 0.025 * waistPinch + 0.008 * smoothstep(1.06, 1.15, y);
+
+      // Blouse gentle ease above waistband (y > 1.06)
+      const blouse = smoothstep(1.055, 1.072, y);
+      rx += 0.0045 * blouse;
+      rz += 0.0040 * blouse;
+
+      const c = Math.cos(theta);
+      const s = Math.sin(theta);
+
+      // Subtle vertical blouse tuck folds above waistband
+      const fold = blouse * (
+        0.0026 * Math.sin(theta * 5.0 + 0.6) +
+        0.0016 * Math.sin(theta * 9.0 - 1.1)
+      ) * smoothstep(1.058, 1.12, y);
+
+      // Subtle back curve / gluteal volume under skirt
+      const backCurve = 0.015 * gauss(y, 0.88, 0.06) * Math.max(0, -c);
+
+      return [
+        cx + s * (rx + fold),
+        y,
+        cz + c * (rz + fold) - backCurve
+      ];
+    }
+
+    const startVert = mb.pos.length / 3;
+    const dv = 0.002, dTh = 0.003;
+    for (let i = 0; i <= nY; i++) {
+      const v = i / nY;
+      const y = lerp(0.82, 1.15, v);
+      const isBlouse = y >= 1.056;
+      const matId = isBlouse ? 4.0 : 2.0; // 4 = crisp blouse, 2 = dark underskirt core
+      for (let j = 0; j <= nTh; j++) {
+        const theta = (j / nTh) * Math.PI * 2;
+        const p = torsoPos(v, theta);
+        const pV0 = torsoPos(Math.max(0, v - dv), theta);
+        const pV1 = torsoPos(Math.min(1, v + dv), theta);
+        const pT0 = torsoPos(v, theta - dTh);
+        const pT1 = torsoPos(v, theta + dTh);
+        let n = v3Norm(v3Cross(v3Sub(pV1, pV0), v3Sub(pT1, pT0)));
+        // Ensure outward facing
+        if (n[0] * Math.sin(theta) + n[2] * Math.cos(theta) < 0) n = v3Scale(n, -1);
+
+        const ao = isBlouse ? lerp(0.76, 1.0, smoothstep(1.056, 1.085, y)) : 0.45;
+        mb.pushVert(p, n, [theta, v], [matId, ao, 0.0, 0.0]);
+      }
+    }
+
+    const stride = nTh + 1;
+    for (let i = 0; i < nY; i++) {
+      for (let j = 0; j < nTh; j++) {
+        const a = startVert + i * stride + j;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        mb.pushTri(a, d, b);
+        mb.pushTri(a, c, d);
+      }
+    }
+  }
+
+  // Short pleated skirt with knife pleats, cloth thickness, inner lining & waistband
+  function buildSkirtMesh(mb) {
+    const numPleats = 22;
+    const segsPerPleat = 16;
+    const nTh = numPleats * segsPerPleat; // 352 radial segments
+    const nV = 28;
+    const clothThick = 0.0028;
+
+    // Evaluate a single point on the pleated skirt surface
+    // v = 0 at top under waistband (y ~ 1.032), v = 1 at bottom hem (y ~ 0.792)
+    function skirtPoint(v, uAngle, radialOffset) {
+      const baseTheta = uAngle * Math.PI * 2;
+      const pleatPos = (uAngle * numPleats) % 1.0;
+
+      // Directional knife pleat profile:
+      // Smooth sharp outer ridge around pleatPos ~ 0.16, flat sloping face, tucked inner valley ~ 0.90
+      // Use a smooth C1 periodic function so normals are crisp yet never degenerate
+      const p1 = Math.sin(pleatPos * Math.PI * 2);
+      const p2 = Math.sin(pleatPos * Math.PI * 4 - 0.55);
+      const p3 = Math.sin(pleatPos * Math.PI * 6 - 1.15);
+      // Radial pleat height in [-1, 1]
+      const pleatH = 0.68 * p1 + 0.25 * p2 + 0.07 * p3;
+      // Tangential tuck (overhang of knife pleat)
+      const pleatTang = 0.52 * Math.cos(pleatPos * Math.PI * 2 - 0.35) +
+                        0.18 * Math.cos(pleatPos * Math.PI * 4 - 0.9);
+
+      // Pleats are stitched flatter near waistband and open dramatically toward hem
+      const pleatOpen = Math.pow(smoothstep(0.03, 0.96, v), 1.15);
+      const pleatDepth = (0.0035 + 0.0175 * pleatOpen);
+      const theta = baseTheta + pleatTang * 0.022 * pleatOpen;
+
+      const c = Math.cos(theta);
+      const s = Math.sin(theta);
+
+      // Contrapposto hip tilt: skirt sits slightly lower on relaxed left side (+X)
+      const hipTilt = -0.009 * s * (1.0 - 0.35 * v);
+      // Slight gentle hemline undulation & front-right push from bent left thigh
+      const thighPush = Math.exp(-Math.pow(angDiff(baseTheta, 0.52) / 0.58, 2)) * 0.015 * smoothstep(0.25, 1.0, v);
+      const gravityWave = (0.0042 * Math.sin(baseTheta * 3.0 + 0.7) + 0.0026 * Math.cos(baseTheta * 5.0 - 0.4)) * v * v;
+
+      // Vertical height
+      const yTop = 1.034 + hipTilt * 0.65;
+      const yHem = 0.794 + hipTilt * 0.85 - 0.005 * Math.cos(baseTheta * 2.0) + 0.004 * pleatH * v;
+      const y = lerp(yTop, yHem, v);
+
+      // Base flared A-line ellipse
+      const cx = lerp(-0.005, 0.003, v);
+      const cz = lerp(0.005, 0.010, v);
+      const flare = Math.pow(v, 0.92);
+      const rx = lerp(0.114, 0.228, flare) + 0.014 * Math.sin(v * Math.PI);
+      const rz = lerp(0.088, 0.194, flare) + 0.010 * Math.sin(v * Math.PI);
+
+      const rExtra = pleatH * pleatDepth + thighPush + gravityWave + radialOffset;
+
+      const x = cx + s * (rx + rExtra);
+      const z = cz + c * (rz + rExtra);
+
+      // Pleat valley factor: 0 in deep inner crease, 1 on outer ridge
+      const valley = clamp(0.5 + 0.5 * pleatH, 0, 1);
+      return { p: [x, y, z], valley, pleatOpen };
+    }
+
+    function buildShell(radialOffset, invertNormal, matId) {
+      const startVert = mb.pos.length / 3;
+      const dv = 0.0025;
+      const du = 0.00035;
+
+      for (let i = 0; i <= nV; i++) {
+        const v = i / nV;
+        for (let j = 0; j <= nTh; j++) {
+          const u = j / nTh;
+          const cur = skirtPoint(v, u, radialOffset);
+          const pV0 = skirtPoint(Math.max(0, v - dv), u, radialOffset).p;
+          const pV1 = skirtPoint(Math.min(1, v + dv), u, radialOffset).p;
+          const pU0 = skirtPoint(v, (u - du + 1) % 1, radialOffset).p;
+          const pU1 = skirtPoint(v, (u + du) % 1, radialOffset).p;
+
+          let n = v3Norm(v3Cross(v3Sub(pU1, pU0), v3Sub(pV1, pV0)));
+          // Check outward radial direction (roughly away from Y axis)
+          const radDot = n[0] * cur.p[0] + n[2] * cur.p[2];
+          if ((!invertNormal && radDot < 0) || (invertNormal && radDot > 0)) {
+            n = v3Scale(n, -1);
+          }
+
+          // Valley AO: inner folds get rich self-shadowing
+          const ao = invertNormal
+            ? lerp(0.32, 0.55, cur.valley)
+            : lerp(1.0, lerp(0.46, 1.0, Math.pow(cur.valley, 0.72)), cur.pleatOpen);
+
+          mb.pushVert(cur.p, n, [u * numPleats, v], [matId, ao, cur.valley, 0.0]);
+        }
+      }
+
+      const stride = nTh + 1;
+      for (let i = 0; i < nV; i++) {
+        for (let j = 0; j < nTh; j++) {
+          const a = startVert + i * stride + j;
+          const b = a + 1;
+          const c = a + stride;
+          const d = c + 1;
+          if (!invertNormal) {
+            mb.pushTri(a, c, d);
+            mb.pushTri(a, d, b);
+          } else {
+            mb.pushTri(a, d, c);
+            mb.pushTri(a, b, d);
+          }
+        }
+      }
+    }
+
+    // 1. Outer pleated shell
+    buildShell(0.0, false, 1.0);
+    // 2. Inner pleated lining
+    buildShell(-clothThick, true, 2.0);
+
+    // 3. Bottom hem thickness bevel strip (connects outer hem to inner hem)
+    const hemStart = mb.pos.length / 3;
+    for (let j = 0; j <= nTh; j++) {
+      const u = j / nTh;
+      const outPt = skirtPoint(1.0, u, 0.0);
+      const midPt = skirtPoint(1.0, u, -clothThick * 0.5);
+      midPt.p[1] -= 0.0011; // subtle rounded fabric hem bead
+      const inPt = skirtPoint(1.0, u, -clothThick);
+
+      const nOut = v3Norm([outPt.p[0] * 0.45, -0.88, outPt.p[2] * 0.45]);
+      const nMid = [0, -1, 0];
+      const nIn  = v3Norm([-inPt.p[0] * 0.45, -0.88, -inPt.p[2] * 0.45]);
+      const ao = lerp(0.55, 0.92, outPt.valley);
+
+      mb.pushVert(outPt.p, nOut, [u * numPleats, 1.0], [1.0, ao, outPt.valley, 1.0]);
+      mb.pushVert(midPt.p, nMid, [u * numPleats, 1.0], [1.0, ao * 0.85, outPt.valley, 1.0]);
+      mb.pushVert(inPt.p,  nIn,  [u * numPleats, 1.0], [2.0, ao * 0.65, outPt.valley, 1.0]);
+    }
+    for (let j = 0; j < nTh; j++) {
+      const i0 = hemStart + j * 3;
+      const i1 = hemStart + (j + 1) * 3;
+      mb.pushTri(i0, i0 + 1, i1 + 1);
+      mb.pushTri(i0, i1 + 1, i1);
+      mb.pushTri(i0 + 1, i0 + 2, i1 + 2);
+      mb.pushTri(i0 + 1, i1 + 2, i1 + 1);
+    }
+
+    // 4. Fitted skirt waistband (y ~ 1.028 to 1.062)
+    const wbStart = mb.pos.length / 3;
+    const wbV = 8;
+    const wbTh = 96;
+    function wbPoint(v, theta) {
+      const c = Math.cos(theta);
+      const s = Math.sin(theta);
+      const hipTilt = -0.0058 * s;
+      const y = lerp(1.028, 1.062, v) + hipTilt;
+      const bevel = 0.0014 * Math.sin(v * Math.PI);
+      const rx = lerp(0.116, 0.110, v) + bevel;
+      const rz = lerp(0.090, 0.085, v) + bevel;
+      return [-0.005 + s * rx, y, 0.005 + c * rz];
+    }
+    for (let i = 0; i <= wbV; i++) {
+      const v = i / wbV;
+      for (let j = 0; j <= wbTh; j++) {
+        const theta = (j / wbTh) * Math.PI * 2;
+        const p = wbPoint(v, theta);
+        const pV0 = wbPoint(Math.max(0, v - 0.01), theta);
+        const pV1 = wbPoint(Math.min(1, v + 0.01), theta);
+        const pT0 = wbPoint(v, theta - 0.01);
+        const pT1 = wbPoint(v, theta + 0.01);
+        let n = v3Norm(v3Cross(v3Sub(pV1, pV0), v3Sub(pT1, pT0)));
+        if (n[0] * Math.sin(theta) + n[2] * Math.cos(theta) < 0) n = v3Scale(n, -1);
+        const ao = lerp(0.84, 1.0, Math.sin(v * Math.PI * 0.85));
+        mb.pushVert(p, n, [theta / (Math.PI * 2), v], [3.0, ao, 0.5, 0.0]);
+      }
+    }
+    const wbStride = wbTh + 1;
+    for (let i = 0; i < wbV; i++) {
+      for (let j = 0; j < wbTh; j++) {
+        const a = wbStart + i * wbStride + j;
+        const b = a + 1;
+        const c = a + wbStride;
+        const d = c + 1;
+        mb.pushTri(a, d, b);
+        mb.pushTri(a, c, d);
+      }
+    }
+  }
+
+  // Build complete scene geometry
+  const mb = createMeshBuilder();
+  buildLegMesh(mb, -1);
+  buildLegMesh(mb, +1);
+  buildTorsoCore(mb);
+  buildSkirtMesh(mb);
+
+  const indexCount = mb.idx.length;
+
+  // Upload geometry to VAO
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+
+  function createBuffer(data, loc, size) {
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    return buf;
+  }
+
+  createBuffer(mb.pos,  0, 3);
+  createBuffer(mb.norm, 1, 3);
+  createBuffer(mb.uv,   2, 2);
+  createBuffer(mb.meta, 3, 4);
+
+  const ebo = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(mb.idx), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+
+  // =========================================================================
+  // Shaders (shared subtle idle motion in vertex shaders + PBR/SSS/Sheer)
+  // =========================================================================
+  const MOTION_GLSL = `
+    vec3 applyIdleMotion(vec3 p, float t, float matId) {
+      // Gentle breathing & subtle weight shift (ankles anchored so framing holds)
+      float h = smoothstep(0.10, 0.95, p.y);
+      float swayX = sin(t * 0.62) * 0.0042 * h;
+      float swayZ = cos(t * 0.45) * 0.0024 * h;
+      // Subtle rib/waist breath
+      float breath = sin(t * 1.18) * 0.0014 * smoothstep(0.82, 1.08, p.y);
+      vec3 q = p;
+      q.x += swayX;
+      q.z += swayZ;
+      q.xz += normalize(p.xz + vec2(1e-5)) * breath;
+      // Delicate secondary skirt sway at hem
+      if (matId > 0.5 && matId < 2.5) {
+        float hemW = smoothstep(1.02, 0.79, p.y);
+        q.x += sin(t * 0.62 - 0.55) * 0.0030 * hemW;
+        q.z += cos(t * 0.95 + p.x * 6.0) * 0.0018 * hemW;
+      }
+      return q;
+    }
+  `;
+
+  const shadowVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=3) in vec4 aMeta;
+    uniform mat4 uLightVP;
+    uniform float uTime;
+    ${MOTION_GLSL}
+    void main() {
+      vec3 p = applyIdleMotion(aPos, uTime, aMeta.x);
+      gl_Position = uLightVP * vec4(p, 1.0);
+    }
+  `;
+
+  const shadowFS = `#version 300 es
+    precision highp float;
+    void main() {}
+  `;
+
+  const mainVS = `#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    layout(location=2) in vec2 aUv;
+    layout(location=3) in vec4 aMeta;
+
+    uniform mat4 uViewProj;
+    uniform mat4 uLightVP;
+    uniform float uTime;
+
+    out vec3 vWorldPos;
+    out vec3 vNorm;
+    out vec2 vUv;
+    out vec4 vMeta;
+    out vec4 vShadowCoord;
+
+    ${MOTION_GLSL}
+
+    void main() {
+      vec3 p = applyIdleMotion(aPos, uTime, aMeta.x);
+      vWorldPos = p;
+      vNorm = normalize(aNorm);
+      vUv = aUv;
+      vMeta = aMeta;
+      vShadowCoord = uLightVP * vec4(p, 1.0);
+      gl_Position = uViewProj * vec4(p, 1.0);
+    }
+  `;
+
+  const mainFS = `#version 300 es
+    precision highp float;
+
+    in vec3 vWorldPos;
+    in vec3 vNorm;
+    in vec2 vUv;
+    in vec4 vMeta;
+    in vec4 vShadowCoord;
+
+    uniform vec3 uCamPos;
+    uniform vec3 uKeyDir;
+    uniform vec3 uFillDir;
+    uniform vec3 uRimDir;
+    uniform sampler2D uShadowMap;
+    uniform float uTime;
+
+    out vec4 fragColor;
+
+    const float PI = 3.14159265;
+    const float WELT_BOT = 0.714;
+    const float WELT_TOP = 0.752;
+
+    // Distance from point p to line segment ab
+    float distToSegment(vec3 p, vec3 a, vec3 b) {
+      vec3 pa = p - a, ba = b - a;
+      float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+      return length(pa - ba * h);
+    }
+
+    // 12-tap rotated Poisson PCF soft shadow
+    float sampleShadow(vec4 sc, vec3 N, vec3 L) {
+      vec3 proj = sc.xyz / sc.w;
+      proj = proj * 0.5 + 0.5;
+      if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+      }
+      float ndotl = max(dot(N, L), 0.0);
+      float bias = max(0.0014 * (1.0 - ndotl), 0.00055);
+      vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0));
+
+      const vec2 poisson[12] = vec2[12](
+        vec2(-0.326, -0.406), vec2(-0.840, -0.074), vec2(-0.696,  0.457),
+        vec2(-0.203,  0.621), vec2( 0.962, -0.195), vec2( 0.473, -0.480),
+        vec2( 0.519,  0.767), vec2( 0.185, -0.893), vec2( 0.507,  0.064),
+        vec2( 0.896,  0.412), vec2(-0.322, -0.933), vec2(-0.792, -0.598)
+      );
+
+      // Subtle screen-space rotation to eliminate banding
+      float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.283185;
+      float ca = cos(ang), sa = sin(ang);
+      mat2 rot = mat2(ca, -sa, sa, ca);
+
+      float vis = 0.0;
+      float radius = 2.6;
+      for (int i = 0; i < 12; i++) {
+        vec2 off = (rot * poisson[i]) * texel * radius;
+        float d = texture(uShadowMap, proj.xy + off).r;
+        vis += (proj.z - bias <= d) ? 1.0 : 0.0;
+      }
+      return vis / 12.0;
+    }
+
+    // GGX specular helper
+    float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+      vec3 H = normalize(V + L);
+      float ndh = max(dot(N, H), 0.0);
+      float ndv = max(dot(N, V), 0.001);
+      float ndl = max(dot(N, L), 0.0);
+      float a = rough * rough;
+      float a2 = a * a;
+      float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+      float D = a2 / (PI * denom * denom + 1e-5);
+      float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+      float g1 = ndv / (ndv * (1.0 - k) + k);
+      float g2 = ndl / (ndl * (1.0 - k) + k);
+      return (D * g1 * g2) / (4.0 * ndv * ndl + 0.001);
+    }
+
+    // Soft cloth sheen (Charlie-inspired grazing sheen)
+    float clothSheen(vec3 N, vec3 V, vec3 L, float rough) {
+      vec3 H = normalize(V + L);
+      float ndh = clamp(dot(N, H), 0.0, 1.0);
+      float sin2h = max(1.0 - ndh * ndh, 0.0001);
+      float invR = 1.0 / max(rough, 0.08);
+      return (2.0 + invR) * pow(sin2h, invR * 0.5) / (2.0 * PI);
+    }
+
+    // Analytical ambient occlusion on legs (from opposite leg + skirt overhang)
+    float computeLegAO(vec3 p, float side) {
+      float swayX = sin(uTime * 0.62) * 0.0042 * smoothstep(0.10, 0.95, p.y);
+      vec3 oHip, oKnee, oAnkle;
+      if (side < 0.0) {
+        // Opposite is left leg (+1)
+        oHip   = vec3(0.096 + swayX, 0.912, 0.005);
+        oKnee  = vec3(0.104 + swayX * 0.5, 0.492, 0.062);
+        oAnkle = vec3(0.142, 0.045, -0.052);
+      } else {
+        // Opposite is right leg (-1)
+        oHip   = vec3(-0.093 + swayX, 0.925, 0.000);
+        oKnee  = vec3(-0.088 + swayX * 0.5, 0.495, -0.006);
+        oAnkle = vec3(-0.082, 0.040, 0.004);
+      }
+
+      float dUpper = distToSegment(p, oKnee, oHip);
+      float dLower = distToSegment(p, oAnkle, oKnee);
+      float dOpp = min(dUpper, dLower);
+      // Approximate radius of opposite leg at this height
+      float oppR = mix(0.038, 0.082, smoothstep(0.15, 0.85, p.y));
+      float gap = max(dOpp - oppR, 0.0);
+      float legAO = smoothstep(0.0, 0.115, gap);
+      legAO = mix(0.54, 1.0, legAO);
+
+      // Soft omnidirectional AO directly beneath & near the pleated skirt hem (y ~ 0.795)
+      float skirtAO = 1.0 - 0.46 * smoothstep(0.715, 0.835, p.y);
+      // Deeper darkening once tucked inside skirt
+      skirtAO *= 1.0 - 0.38 * smoothstep(0.785, 0.865, p.y);
+
+      return legAO * skirtAO;
+    }
+
+    // Pre-integrated-style SSS skin shading
+    vec3 shadeSkin(vec3 N, vec3 V, vec3 Lkey, vec3 Lfill, vec3 Lrim, float shadow, float ao, float legT, float theta) {
+      // Luminous anime porcelain-peach skin tone (linear space)
+      vec3 baseSkin = vec3(0.89, 0.69, 0.59);
+
+      // Subtle anatomical warmth / rose blush around knees & inner upper thighs
+      float kneeBlush = exp(-pow((legT - 0.505) / 0.058, 2.0)) * (0.55 + 0.45 * max(0.0, cos(theta)));
+      float thighWarmth = smoothstep(0.68, 0.84, legT) * 0.55;
+      float ankleWarmth = exp(-pow((legT - 0.08) / 0.06, 2.0)) * 0.35;
+      vec3 blushColor = vec3(0.92, 0.46, 0.40);
+      vec3 albedo = mix(baseSkin, blushColor, clamp(0.13 * kneeBlush + 0.06 * thighWarmth + 0.06 * ankleWarmth, 0.0, 0.22));
+
+      // Wrapped RGB-shifted diffuse (subsurface scattering feel: red wraps further than green/blue)
+      float ndl = dot(N, Lkey);
+      vec3 wrap = vec3(0.42, 0.24, 0.16);
+      vec3 sssDiff = clamp((vec3(ndl) + wrap) / (1.0 + wrap), 0.0, 1.0);
+      // Warm hemoglobin scatter band along the terminator
+      float term = exp(-pow((ndl + 0.05) / 0.32, 2.0));
+      sssDiff += vec3(0.14, 0.035, 0.015) * term * (0.45 + 0.55 * shadow);
+
+      // Soft shadow tint (shadows on skin are warm-rosy, never muddy grey)
+      vec3 shadowTint = mix(vec3(0.46, 0.35, 0.34), vec3(1.0), shadow);
+      vec3 keyLight = vec3(1.08, 1.03, 0.98) * sssDiff * shadowTint;
+
+      // Cool-neutral studio fill light
+      float ndlFill = clamp((dot(N, Lfill) + 0.38) / 1.38, 0.0, 1.0);
+      vec3 fillLight = vec3(0.32, 0.35, 0.40) * ndlFill;
+
+      // Studio ambient hemisphere (bright #F5F5F7 environment bounce)
+      float hemi = 0.5 + 0.5 * N.y;
+      vec3 ambient = mix(vec3(0.30, 0.27, 0.27), vec3(0.38, 0.37, 0.38), hemi);
+
+      // Dual-lobe skin specular (soft satin sheen + subtle broad oil highlight)
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
+      float F = mix(0.028, 0.22, fres);
+      float spec1 = ggxSpec(N, V, Lkey, 0.42) * max(dot(N, Lkey), 0.0) * (0.35 + 0.65 * shadow);
+      float spec2 = ggxSpec(N, V, Lfill, 0.52) * max(dot(N, Lfill), 0.0) * 0.35;
+      vec3 spec = vec3(1.0, 0.96, 0.94) * (spec1 + spec2) * F * 1.45;
+
+      // Soft studio rim light to separate silhouette from #F5F5F7 backdrop
+      float rimFres = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+      float rimDir = smoothstep(-0.2, 0.85, dot(N, Lrim));
+      vec3 rim = vec3(0.95, 0.91, 0.90) * rimFres * rimDir * 0.38;
+
+      // AO softly shifts skin shadows warmer
+      vec3 aoTint = mix(vec3(0.76, 0.58, 0.55), vec3(1.0), ao);
+      vec3 col = albedo * (keyLight + fillLight + ambient) * aoTint + spec * ao + rim * ao;
+      return col;
+    }
+
+    // Sheer black thigh-high stocking with Beer-Lambert view-angle opacity & satin sheen
+    vec3 shadeStocking(vec3 skinCol, vec3 N, vec3 V, vec3 Lkey, vec3 Lfill, vec3 Lrim,
+                       float shadow, float ao, float legT, float theta) {
+      float ndv = clamp(dot(N, V), 0.02, 1.0);
+
+      // Anti-aliased stocking top & welt masks using fwidth
+      float fw = max(fwidth(legT), 0.0008);
+      float stockMask = 1.0 - smoothstep(WELT_TOP - fw, WELT_TOP + fw, legT);
+      float weltMask = smoothstep(WELT_BOT - fw * 1.5, WELT_BOT + fw * 1.5, legT) * stockMask;
+
+      // Subtle micro-shadow on bare skin right at the top lip of the welt compression
+      float weltContactShadow = 1.0 - 0.14 * exp(-pow((legT - (WELT_TOP + 0.004)) / 0.006, 2.0)) * (1.0 - stockMask);
+      skinCol *= weltContactShadow;
+
+      if (stockMask <= 0.001) return skinCol;
+
+      // Subtle procedural micro-knit denier texture (fade smoothly with derivatives to avoid moire)
+      float knitFreqU = 190.0;
+      float knitFreqV = 280.0;
+      float knitScale = clamp(1.0 - fwidth(legT) * 260.0, 0.0, 1.0);
+      float knit = 0.5 + 0.5 * sin(theta * knitFreqU) * sin(legT * knitFreqV);
+      // Fine horizontal elastic ribbing on the welt band
+      float weltRib = 0.5 + 0.5 * sin((legT - WELT_BOT) * 1450.0);
+      float weltSeam = exp(-pow((legT - (WELT_BOT + 0.003)) / 0.0014, 2.0)) +
+                       exp(-pow((legT - (WELT_TOP - 0.0025)) / 0.0014, 2.0));
+
+      // Optical density (denier): sheer ~20-30D on leg, denser ~70D on welt band
+      // Slightly thinner where stretched over knee/calf, slightly denser at ankle & welt
+      float stretch = 1.0 - 0.12 * exp(-pow((legT - 0.505) / 0.09, 2.0))
+                          - 0.07 * exp(-pow((legT - 0.65) / 0.14, 2.0));
+      float baseDensity = mix(0.46 * stretch, 1.38, weltMask);
+      baseDensity += 0.04 * (knit - 0.5) * knitScale;
+      baseDensity += 0.16 * weltMask * (weltRib - 0.5) * knitScale + 0.22 * weltSeam;
+
+      // View-angle dependent optical path length:
+      // Straight-on (ndv ~ 1): warm skin clearly shows through
+      // Grazing silhouette edges (ndv -> 0): rapid darkening to rich opaque black
+      float pathLen = pow(1.0 / (ndv * 0.88 + 0.12), 1.08);
+      float transmittance = exp(-baseDensity * pathLen);
+
+      // Slight cool-charcoal absorption tint on transmitted skin light
+      vec3 nylonTint = vec3(0.86, 0.83, 0.84);
+      vec3 transmittedSkin = skinCol * nylonTint * transmittance;
+
+      // Reflected light from the black nylon fibers themselves
+      vec3 fiberAlbedo = mix(vec3(0.018, 0.018, 0.022), vec3(0.013, 0.013, 0.016), weltMask);
+      float ndlKey = max(dot(N, Lkey), 0.0);
+      float ndlFill = max(dot(N, Lfill), 0.0);
+      vec3 fiberDiff = fiberAlbedo * (
+        vec3(1.05, 1.02, 1.00) * ndlKey * (0.25 + 0.75 * shadow) +
+        vec3(0.35, 0.38, 0.44) * ndlFill +
+        vec3(0.22, 0.22, 0.25)
+      ) * ao;
+
+      // Soft satin-nylon sheen (broad directional sheen + crisp grazing highlight)
+      float nylonRough = mix(0.34, 0.44, weltMask);
+      float specKey = ggxSpec(N, V, Lkey, nylonRough) * ndlKey * (0.2 + 0.8 * shadow);
+      float specFill = ggxSpec(N, V, Lfill, 0.48) * ndlFill * 0.45;
+      float sheenKey = clothSheen(N, V, Lkey, 0.45) * ndlKey * (0.3 + 0.7 * shadow);
+      float rimFres = pow(1.0 - ndv, 3.6);
+      float rimDir = smoothstep(-0.15, 0.9, dot(N, Lrim));
+
+      // Warm-silver micro-sheen characteristic of fine sheer black nylon
+      vec3 sheenCol = mix(vec3(0.55, 0.52, 0.56), vec3(0.38, 0.37, 0.40), weltMask);
+      vec3 spec = sheenCol * (specKey * 0.11 + specFill * 0.07 + sheenKey * 0.065) * ao;
+      // Subtle rim edge definition against light backdrop
+      vec3 rim = vec3(0.24, 0.24, 0.27) * rimFres * rimDir * ao;
+
+      // Combine transmitted skin + reflected nylon
+      vec3 stockCol = transmittedSkin + fiberDiff * (1.0 - transmittance * 0.65) + spec + rim;
+
+      return mix(skinCol, stockCol, stockMask);
+    }
+
+    // Pleated skirt fabric (deep slate-navy woven wool-serge twill)
+    vec3 shadeSkirt(vec3 N, vec3 V, vec3 Lkey, vec3 Lfill, vec3 Lrim,
+                    float shadow, float ao, vec2 uv, float valley, float matId) {
+      // Fine diagonal twill weave micro-texture
+      float weaveScale = clamp(1.0 - length(fwidth(uv)) * 18.0, 0.0, 1.0);
+      float twill = sin((uv.x * 110.0 + uv.y * 260.0)) * 0.5 + 0.5;
+      float crossWeave = sin((uv.x * 220.0 - uv.y * 130.0)) * 0.5 + 0.5;
+      float micro = mix(0.5, twill * 0.7 + crossWeave * 0.3, weaveScale);
+
+      // Deep refined navy-charcoal school-uniform serge
+      vec3 baseCol = matId > 2.5
+        ? vec3(0.036, 0.042, 0.064) // waistband slightly richer
+        : (matId > 1.5
+          ? vec3(0.015, 0.018, 0.028) // dark inner lining
+          : vec3(0.042, 0.049, 0.074)); // outer pleated cloth
+
+      // Very subtle tonal variation on outer pleat ridges & weave
+      baseCol *= 0.92 + 0.16 * micro;
+      if (matId < 1.5) {
+        // Subtle crisp pressed-pleat edge lift
+        baseCol *= 0.94 + 0.10 * smoothstep(0.65, 1.0, valley);
+      }
+
+      float ndlKey = max(dot(N, Lkey), 0.0);
+      float ndlFill = max(dot(N, Lfill), 0.0);
+      float ndv = max(dot(N, V), 0.001);
+
+      // Wrapped diffuse for soft wool cloth
+      float diffKey = clamp((dot(N, Lkey) + 0.12) / 1.12, 0.0, 1.0) * (0.28 + 0.72 * shadow);
+      float diffFill = clamp((dot(N, Lfill) + 0.25) / 1.25, 0.0, 1.0);
+      float hemi = 0.5 + 0.5 * N.y;
+      vec3 amb = mix(vec3(0.18, 0.19, 0.22), vec3(0.32, 0.34, 0.38), hemi);
+
+      vec3 diff = baseCol * (
+        vec3(1.12, 1.07, 1.02) * diffKey +
+        vec3(0.34, 0.38, 0.46) * diffFill +
+        amb
+      ) * ao;
+
+      // Soft wool-fabric grazing sheen (no plastic specular)
+      float sheenK = clothSheen(N, V, Lkey, 0.58) * ndlKey * (0.3 + 0.7 * shadow);
+      float sheenF = clothSheen(N, V, Lfill, 0.65) * ndlFill;
+      float fres = pow(1.0 - ndv, 3.8);
+      vec3 sheen = vec3(0.18, 0.20, 0.26) * (sheenK * 0.16 + sheenF * 0.08 + fres * 0.18) * ao;
+
+      // Subtle rim highlight on outer pleats
+      float rimDir = smoothstep(-0.1, 0.85, dot(N, Lrim));
+      vec3 rim = vec3(0.22, 0.25, 0.32) * fres * rimDir * ao;
+
+      return diff + sheen + rim;
+    }
+
+    // Crisp off-white tucked blouse at the waist
+    vec3 shadeBlouse(vec3 N, vec3 V, vec3 Lkey, vec3 Lfill, vec3 Lrim, float shadow, float ao) {
+      vec3 albedo = vec3(0.84, 0.85, 0.88);
+      float diffKey = clamp((dot(N, Lkey) + 0.18) / 1.18, 0.0, 1.0) * (0.40 + 0.60 * shadow);
+      float diffFill = clamp((dot(N, Lfill) + 0.28) / 1.28, 0.0, 1.0);
+      vec3 amb = vec3(0.36, 0.37, 0.40);
+      float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+      vec3 sheen = vec3(0.22) * fres * (0.5 + 0.5 * shadow);
+      return albedo * (vec3(1.04, 1.01, 0.98) * diffKey + vec3(0.32, 0.35, 0.40) * diffFill + amb) * ao + sheen * ao;
+    }
+
+    // Gentle ACES filmic tone mapping
+    vec3 acesToneMap(vec3 x) {
+      const float a = 2.51;
+      const float b = 0.03;
+      const float c = 2.43;
+      const float d = 0.59;
+      const float e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+
+    void main() {
+      vec3 N = normalize(vNorm);
+      if (!gl_FrontFacing) N = -N;
+      vec3 V = normalize(uCamPos - vWorldPos);
+      vec3 Lkey = normalize(uKeyDir);
+      vec3 Lfill = normalize(uFillDir);
+      vec3 Lrim = normalize(uRimDir);
+
+      float shadow = sampleShadow(vShadowCoord, N, Lkey);
+      float matId = vMeta.x;
+      vec3 col;
+
+      if (matId < 0.5) {
+        // Leg: bare skin + sheer black thigh-high stocking
+        float legT = vUv.y;
+        float theta = vUv.x;
+        float side = vMeta.z;
+        float ao = computeLegAO(vWorldPos, side);
+        vec3 skinCol = shadeSkin(N, V, Lkey, Lfill, Lrim, shadow, ao, legT, theta);
+        col = shadeStocking(skinCol, N, V, Lkey, Lfill, Lrim, shadow, ao, legT, theta);
+      } else if (matId > 3.5) {
+        // Crisp tucked blouse at waist
+        col = shadeBlouse(N, V, Lkey, Lfill, Lrim, shadow, vMeta.y);
+      } else {
+        // Pleated skirt, waistband, or inner lining
+        col = shadeSkirt(N, V, Lkey, Lfill, Lrim, shadow, vMeta.y, vUv, vMeta.z, matId);
+      }
+
+      // Filmic tone map + linear-to-sRGB
+      col = acesToneMap(col * 1.06);
+      col = pow(col, vec3(1.0 / 2.2));
+      fragColor = vec4(col, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(sh));
+    }
+    return sh;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p));
+    }
+    return p;
+  }
+
+  const shadowProg = createProgram(shadowVS, shadowFS);
+  const mainProg = createProgram(mainVS, mainFS);
+
+  const sLoc = {
+    uLightVP: gl.getUniformLocation(shadowProg, 'uLightVP'),
+    uTime:    gl.getUniformLocation(shadowProg, 'uTime')
+  };
+
+  const mLoc = {
+    uViewProj:  gl.getUniformLocation(mainProg, 'uViewProj'),
+    uLightVP:   gl.getUniformLocation(mainProg, 'uLightVP'),
+    uTime:      gl.getUniformLocation(mainProg, 'uTime'),
+    uCamPos:    gl.getUniformLocation(mainProg, 'uCamPos'),
+    uKeyDir:    gl.getUniformLocation(mainProg, 'uKeyDir'),
+    uFillDir:   gl.getUniformLocation(mainProg, 'uFillDir'),
+    uRimDir:    gl.getUniformLocation(mainProg, 'uRimDir'),
+    uShadowMap: gl.getUniformLocation(mainProg, 'uShadowMap')
+  };
+
+  // =========================================================================
+  // Shadow map FBO (2048x2048 depth texture)
+  // =========================================================================
+  const SHADOW_SIZE = 2048;
+  const shadowTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+  gl.texImage2D(
+    gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24,
+    SHADOW_SIZE, SHADOW_SIZE, 0,
+    gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null
+  );
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  const shadowFBO = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+  // Studio 3-point lighting directions (normalized)
+  const keyDir  = v3Norm([-0.52, 0.72, 0.68]); // soft warm key upper front-left
+  const fillDir = v3Norm([ 0.78, 0.28, 0.55]); // soft cool fill right
+  const rimDir  = v3Norm([ 0.55, 0.45, -0.78]); // crisp studio rim upper back-right
+
+  const lightEye = v3Add([0.0, 0.60, 0.0], v3Scale(keyDir, 2.2));
+  const lightView = mat4LookAt(lightEye, [0.0, 0.60, 0.0], [0, 1, 0]);
+  const lightProj = mat4Ortho(-0.46, 0.46, -0.64, 0.64, 0.6, 4.0);
+  const lightVP = mat4Mul(lightProj, lightView);
+
+  // =========================================================================
+  // Responsive viewport sizing (600x900 native 2:3, scales cleanly on resize)
+  // =========================================================================
+  let viewW = 600, viewH = 900;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    viewW = w;
+    viewH = h;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // =========================================================================
+  // Render loop
+  // =========================================================================
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.disable(gl.CULL_FACE); // double-sided safe for thin cloth seams
+
+  const startTime = performance.now();
+
+  function frame(now) {
+    resize();
+    const t = (now - startTime) * 0.001;
+
+    // 1. Shadow pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+    gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.8, 2.5);
+
+    gl.useProgram(shadowProg);
+    gl.uniformMatrix4fv(sLoc.uLightVP, false, lightVP);
+    gl.uniform1f(sLoc.uTime, t);
+    gl.bindVertexArray(vao);
+    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    // 2. Main color pass
+    gl.viewport(0, 0, viewW, viewH);
+    gl.clearColor(BG_R, BG_G, BG_B, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // Camera: front three-quarter at knee-to-thigh height, framing ankles to waist
+    const aspect = viewW / viewH;
+    // Keep vertical framing (ankles at bottom, waist at top) locked; adapt slightly for very narrow viewports
+    const baseFovDeg = aspect < 0.56 ? 33.5 * (0.56 / aspect) : 33.5;
+    const fovy = Math.min(baseFovDeg, 48.0) * Math.PI / 180;
+
+    // Subtle slow idle orbital drift
+    const azim = (-17.5 + Math.sin(t * 0.34) * 3.8) * Math.PI / 180;
+    const dist = 1.595 + Math.sin(t * 0.27) * 0.014;
+    const targetY = 0.588 + Math.sin(t * 0.42) * 0.004;
+    const camY = 0.565 + Math.cos(t * 0.38) * 0.009;
+    const target = [0.006, targetY, 0.006];
+    const camPos = [
+      target[0] + Math.sin(azim) * dist,
+      camY,
+      target[2] + Math.cos(azim) * dist
+    ];
+
+    const proj = mat4Perspective(fovy, aspect, 0.1, 10.0);
+    const view = mat4LookAt(camPos, target, [0, 1, 0]);
+    const viewProj = mat4Mul(proj, view);
+
+    gl.useProgram(mainProg);
+    gl.uniformMatrix4fv(mLoc.uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(mLoc.uLightVP, false, lightVP);
+    gl.uniform1f(mLoc.uTime, t);
+    gl.uniform3fv(mLoc.uCamPos, camPos);
+    gl.uniform3fv(mLoc.uKeyDir, keyDir);
+    gl.uniform3fv(mLoc.uFillDir, fillDir);
+    gl.uniform3fv(mLoc.uRimDir, rimDir);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(mLoc.uShadowMap, 0);
+
+    gl.bindVertexArray(vao);
+    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

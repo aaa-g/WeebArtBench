@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeebArtBench — Legs &amp; Stockings</title>
+<style>
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#F5F5F7}
+canvas{display:block;width:100%;height:100%;background:#F5F5F7}
+</style>
+</head>
+<body>
+<canvas aria-label="Real-time three-dimensional fashion study of an adult woman's legs in charcoal thigh-high stockings and a pleated skirt"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.querySelector("canvas");
+  const gl = canvas.getContext("webgl2", {alpha:false, antialias:true, depth:true});
+  if (!gl) return;
+
+  const TAU = 2 * Math.PI;
+  const mix = (a,b,t) => a + (b-a)*t;
+  const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
+  const smooth = (a,b,x) => {
+    const t = clamp((x-a)/(b-a),0,1);
+    return t*t*(3-2*t);
+  };
+  const gauss = (x,s) => Math.exp(-((x/s)**2));
+  const sub = (a,b) => a.map((x,i) => x-b[i]);
+  const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const dot = (a,b) => a.reduce((sum,x,i) => sum+x*b[i],0);
+  const unit = a => {const l = Math.hypot(...a) || 1; return a.map(x=>x/l);};
+
+  function view(eye,target) {
+    const z = unit(sub(eye,target));
+    const x = unit(cross([0,1,0],z));
+    const y = cross(z,x);
+    return [x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,
+            -dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+  }
+  function product(a,b) {
+    return new Float32Array(Array.from({length:16},(_,i) => {
+      const row = i%4, col = i-row;
+      return a[row]*b[col] + a[row+4]*b[col+1] + a[row+8]*b[col+2] + a[row+12]*b[col+3];
+    }));
+  }
+  function perspective(horizontal,vertical,n,f) {
+    return [1/horizontal,0,0,0,0,1/vertical,0,0,0,0,(f+n)/(n-f),-1,0,0,2*f*n/(n-f),0];
+  }
+  function orthographic(w,h,n,f) {
+    return [1/w,0,0,0,0,1/h,0,0,0,0,-2/(f-n),0,0,0,-(f+n)/(f-n),1];
+  }
+
+  // Height, center X/Z, lateral radius, depth radius. Each leg has its own weight-bearing line.
+  const standing = [
+    [-.19,-.231,.060,.045,.093],[-.10,-.233,.045,.049,.072],
+    [ .00,-.233,.025,.046,.051],[ .09,-.232,.018,.050,.056],
+    [ .22,-.232,.009,.061,.074],[ .36,-.226,-.013,.090,.092],
+    [ .47,-.218,-.014,.099,.099],[ .55,-.210,-.003,.095,.091],
+    [ .64,-.201,.018,.084,.085],[ .73,-.191,.032,.085,.094],
+    [ .80,-.185,.024,.091,.096],[ .89,-.178,.008,.101,.107],
+    [1.02,-.169,-.004,.119,.125],[1.15,-.160,-.006,.137,.142],
+    [1.30,-.153,-.007,.151,.155],[1.42,-.145,-.012,.158,.163],
+    [1.55,-.137,-.018,.158,.164],[1.66,-.134,-.020,.145,.147]
+  ];
+  const relaxed = [
+    [-.19,.235,-.058,.043,.090],[-.10,.222,-.078,.048,.070],
+    [ .00,.213,-.090,.045,.051],[ .09,.209,-.077,.049,.056],
+    [ .22,.205,-.040,.059,.071],[ .36,.213,.016,.083,.090],
+    [ .47,.225,.070,.091,.096],[ .55,.236,.103,.087,.090],
+    [ .64,.242,.134,.079,.080],[ .73,.240,.154,.082,.090],
+    [ .80,.232,.145,.086,.093],[ .89,.220,.118,.098,.105],
+    [1.02,.205,.082,.112,.121],[1.15,.188,.050,.129,.139],
+    [1.30,.172,.025,.144,.153],[1.42,.158,.008,.153,.160],
+    [1.55,.144,-.005,.153,.161],[1.66,.134,-.017,.144,.150]
+  ];
+  function profile(rows,y) {
+    let i = 0;
+    while (i<rows.length-2 && y>rows[i+1][0]) i++;
+    const a = rows[Math.max(0,i-1)], b = rows[i], c = rows[i+1], d = rows[Math.min(i+2,rows.length-1)];
+    const span = c[0]-b[0], t = clamp((y-b[0])/span,0,1), q = t*t, r = q*t;
+    return [1,2,3,4].map(j => {
+      const m = span*(c[j]-a[j])/(c[0]-a[0]);
+      const n = span*(d[j]-b[j])/(d[0]-b[0]);
+      return (2*r-3*q+1)*b[j]+(r-2*q+t)*m+(-2*r+3*q)*c[j]+(r-q)*n;
+    });
+  }
+  function weltAngle(a,side) {
+    return 1.303+.011*Math.cos(a)*side+.006*Math.sin(a)+(side<0 ? .005 : -.003);
+  }
+  function leg(a,t,side) {
+    const y = mix(-.189,1.658,t);
+    const [cx,cz,rx,rz] = profile(side<0 ? standing : relaxed,y);
+    const c = Math.cos(a), s = Math.sin(a), front = Math.max(s,0), back = Math.max(-s,0);
+    const inner = Math.max(-c*side,0), outer = Math.max(c*side,0);
+    const knee = gauss(y-.741,.084), lower = gauss(y-.48,.17), upper = gauss(y-1.08,.26);
+    const patella = .0105*front**12*knee;
+    const tendon = .0040*front**20*gauss(y-.648,.080);
+    const bones = .0050*gauss(y-(inner>outer ? .058 : .035),.033)*(inner**10+outer**10);
+    const muscle = .007*inner**4*lower + .0055*outer**6*gauss(y-.39,.145);
+    const adductor = .0065*inner**6*gauss(y-1.22,.23) + .004*outer**4*upper;
+    const ridge = .0042*Math.max(Math.cos(a-1.30+side*.19),0)**22*gauss(y-.37,.23);
+    const crease = y-weltAngle(a,side);
+    const grip = -.0033*gauss(crease+.018,.018)+.0014*gauss(crease-.008,.009);
+    const knittedEdge = .0015*gauss(crease+.005,.0035)+.0014*(1-smooth(-.010,.001,crease));
+    const underSkirt = smooth(1.385,1.668,y);
+    const x = cx*(1-.28*underSkirt)+c*(rx*(1-.47*underSkirt)+bones+muscle+adductor+grip+knittedEdge)
+      +.10*patella*c;
+    const z = cz+s*(rz*(1-.57*underSkirt)+grip+knittedEdge)+patella+tendon+ridge-.008*back**8*gauss(y-.72,.065);
+    return {p:[x,y,z],uv:[a,crease]};
+  }
+
+  // The skirt is a closed shell. Each knife pleat has a broad face and a narrow return.
+  const pleats = 19;
+  const phase = a => a/TAU*pleats+.14+.064*Math.sin(3*a)+.039*Math.cos(5*a);
+  function fold(a) {
+    const f = phase(a)-Math.floor(phase(a));
+    return smooth(.015,.77,f)*(1-smooth(.785,.978,f));
+  }
+  function cloth(a,t,inside,edge) {
+    const c = Math.cos(a), s = Math.sin(a);
+    const high = smooth(.0,.25,t);
+    const spread = t**1.18;
+    const flap = fold(a);
+    const wave = (Math.sin(4*a+.52)*.008 + Math.cos(7*a-.36)*.0045)*spread;
+    const lift = (.014*Math.cos(a-.4)+.008*Math.sin(3*a+.3)+.004*Math.cos(5*a))*spread;
+    const flutter = .010*flap*spread;
+    const inset = (.006+.002*spread)*inside;
+    const radius = high*(.012+.027*spread)*flap + wave;
+    const y = 1.761 - .385*t + lift + flutter + edge;
+    const x = .009 + c*(.223+.105*t +radius-inset);
+    const z = -.008 + s*(.145+.079*t +radius-inset) + .034*t;
+    return [x,y,z];
+  }
+  const skirt = (a,t) => ({p:cloth(a,1-t,0,0),uv:[a,1-t]});
+  const lining = (a,t) => ({p:cloth(a,t,1,.002),uv:[a,t]});
+  function hem(a,t) {
+    const curved = Math.sin(Math.PI*t);
+    const p = cloth(a,1,1-t,-.0026*curved + (1-t)*.002);
+    return {p,uv:[a,1]};
+  }
+  function waist(a,t) {
+    const f = Math.sin(Math.PI*t);
+    const r = .006+.005*f + .0021*(gauss(t-.10,.06)+gauss(t-.9,.06));
+    return {p:[.009+Math.cos(a)*(.223+r-.009*t),1.750+.062*t,-.008+Math.sin(a)*(.147+r-.004*t)],uv:[a,t]};
+  }
+  function shirt(a,t) {
+    const ripple = .0024*Math.sin(8*a+3*t)+.0018*Math.cos(13*a-4*t);
+    const rib = smooth(.01,.92,t)*.020;
+    const fold = .0038*Math.sin(4*a-5*t)*gauss(t-.15,.19);
+    return {p:[.009+Math.cos(a)*(.217+rib+ripple+fold),1.782+.34*t,
+      -.008+Math.sin(a)*(.144+rib*.55+ripple+fold)],uv:[a,t]};
+  }
+
+  function mesh(sample,around,up,material) {
+    const vertex = new Float32Array((around+1)*(up+1)*8);
+    const ids = new Uint32Array(around*up*6);
+    let at = 0, id = 0;
+    for (let j=0; j<=up; j++) {
+      const t = j/up;
+      for (let i=0; i<=around; i++) {
+        const a = TAU*i/around;
+        const v = sample(a,t);
+        const da = sub(sample(a+.0005,t).p,sample(a-.0005,t).p);
+        const dt = sub(sample(a,Math.min(1,t+.0005)).p,sample(a,Math.max(0,t-.0005)).p);
+        const n = unit(cross(dt,da));
+        vertex.set([...v.p,...n,...v.uv],at);
+        at += 8;
+        if (i<around && j<up) {
+          const k = j*(around+1)+i, next = k+around+1;
+          ids.set([k,next,k+1,k+1,next,next+1],id);
+          id += 6;
+        }
+      }
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,vertex,gl.STATIC_DRAW);
+    for (const [loc,count,offset] of [[0,3,0],[1,3,12],[2,2,24]]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc,count,gl.FLOAT,false,32,offset);
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ids,gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return {vao,count:ids.length,material};
+  }
+
+  function program(vertex,fragment) {
+    const p = gl.createProgram();
+    for (const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s,source);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p,s);
+      gl.deleteShader(s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+
+  const vertexHead = `#version 300 es
+  layout(location=0) in vec3 p;
+  layout(location=1) in vec3 n;
+  layout(location=2) in vec2 uv;
+  uniform mat4 projection;
+  `;
+
+  const shadowProgram = program(vertexHead+`
+  void main(){gl_Position=projection*vec4(p,1.0);}
+  `,`#version 300 es
+  precision mediump float;
+  void main(){}
+  `);
+
+  const renderProgram = program(vertexHead+`
+  uniform mat4 lightProjection;
+  out vec3 pos;
+  out vec3 normal;
+  out vec2 tex;
+  out vec4 lightPos;
+  void main(){
+    pos=p;
+    normal=n;
+    tex=uv;
+    lightPos=lightProjection*vec4(p,1.0);
+    gl_Position=projection*vec4(p,1.0);
+  }`,`#version 300 es
+  precision highp float;
+  in vec3 pos;
+  in vec3 normal;
+  in vec2 tex;
+  in vec4 lightPos;
+  uniform vec3 eye;
+  uniform vec3 keyDir;
+  uniform highp sampler2DShadow depthMap;
+  uniform int material;
+  out vec4 color;
+
+  float visibility(vec3 n){
+    vec3 s=lightPos.xyz/lightPos.w*.5+.5;
+    float bias=mix(.0019,.00065,clamp(dot(n,keyDir),0.,1.));
+    float depth=s.z-bias;
+    float light=0.;
+    const vec2 px=vec2(1./1536.);
+    for(int y=-1;y<=1;y++){
+      for(int x=-1;x<=1;x++){
+        vec2 d=vec2(float(x),float(y))*5.75;
+        light+=texture(depthMap,vec3(s.xy+d*px,depth));
+      }
+    }
+    return light/9.;
+  }
+
+  float stripe(float phase){
+    return cos(phase)*(1.-smoothstep(.55,2.6,fwidth(phase)));
+  }
+
+  void main(){
+    vec3 N=normalize(gl_FrontFacing ? normal : -normal);
+    vec3 V=normalize(eye-pos);
+    vec3 fill=normalize(vec3(.67,.24,.76));
+    vec3 rim=normalize(vec3(.30,.44,-.88));
+    float nv=max(dot(N,V),.003);
+    float nd=dot(N,keyDir);
+    float F=max(dot(N,fill),0.);
+    float R=max(dot(N,rim),0.);
+    float shadow=mix(material==0 ? .34 : .42,1.,visibility(N));
+    float L=max(nd,0.)*shadow;
+    float wrap=max((nd+.46)/1.46,0.);
+    float h=clamp(pos.y,0.,2.);
+    
+    vec3 hKey=normalize(keyDir+V);
+    vec3 hFill=normalize(fill+V);
+    float k=max(dot(N,hKey),0.);
+    float s=max(dot(N,hFill),0.);
+    vec3 rgb;
+
+    if(material==0){
+      float a=tex.x;
+      float welt=tex.y;
+      float edge=max(.0011,.53*fwidth(welt));
+      float bare=smoothstep(-edge,edge,welt);
+      float band=smoothstep(-.076,-.071,welt);
+      float lip=exp(-pow((welt+.0045)/.0024,2.));
+      float border=exp(-pow((welt+.073)/.002,2.));
+      float contact=exp(-pow((welt-.003)/.009,2.));
+      float knees=exp(-pow((h-.744)/.105,2.))*pow(max(sin(a),0.),3.);
+      float calves=exp(-pow((h-.425)/.27,2.));
+      float warm=knees*.44+calves*.14+contact*.19;
+      vec3 tone=mix(vec3(.884,.514,.366),vec3(.787,.333,.236),warm);
+      float inner=pow(max(cos(a)*(pos.x<0.?1.:-1.),0.),2.);
+      float proximity=.19*inner*smoothstep(.724,1.39,h)+.22*smoothstep(1.318,1.48,h);
+      float ao=1.-proximity-.15*contact;
+      vec3 skinLight=vec3(.29,.287,.33)+vec3(.61,.54,.47)*L
+        +vec3(.18,.087,.065)*wrap*(.4+.6*shadow)+vec3(.126,.143,.184)*F
+        +vec3(.245,.177,.156)*R*(.32+.68*pow(1.-nv,2.));
+      vec3 skin=tone*skinLight*ao;
+      vec3 skinGlint=vec3(.047,.038,.036)*(pow(k,20.)*shadow+.42*pow(s,27.));
+
+      float grain=stripe(a*268.+h*72.)*stripe(h*1780.);
+      float meshTransmission=exp(-1.13/pow(nv,.81));
+      float transmission=mix(meshTransmission,.057*pow(nv,.68),band);
+      transmission*=1.+.092*grain;
+      vec3 yarn=mix(vec3(.030,.033,.046),vec3(.021,.022,.032),band);
+      vec3 yarnLight=vec3(.40,.40,.48)+vec3(.55,.52,.50)*L+vec3(.22,.25,.34)*F
+           +vec3(.29,.31,.41)*R;
+      vec3 nylon=yarn*yarnLight*(1.+grain*.092)*ao;
+      nylon+=skin*transmission;
+      float sheen=pow(k,18.)*.057*shadow+.018*pow(s,18.)+R*pow(1.-nv,2.4)*.047;
+      nylon+=vec3(.84,.85,1.)*sheen*mix(1.,.66,band);
+      float knit=stripe(a*391.)*.0026+stripe(welt*3550.)*.0016;
+      nylon+=vec3(.85,.84,1.)*(band*knit+lip*.010+border*.005);
+      rgb=mix(nylon,skin+skinGlint,bare);
+    } else {
+      bool top=material==3;
+      bool waist=material==2;
+      bool inside=material==4;
+      float weft=stripe(tex.x*318.+tex.y*21.);
+      float warp=stripe(tex.y*(top?1360.:1110.));
+      vec3 dye=vec3(.046,.060,.085);
+      if(waist) dye=vec3(.031,.041,.059);
+      if(top) dye=vec3(.48,.399,.413);
+      if(inside) dye*=.56;
+
+      float head=top ? .90 : mix(.60,1.,smoothstep(.00,.27,tex.y));
+      float stitch=0.;
+      if(waist) stitch=(exp(-pow((tex.y-.18)/.016,2.))+exp(-pow((tex.y-.81)/.018,2.)))
+                     *(.55+.45*stripe(tex.x*226.));
+      if(material==1) stitch=exp(-pow((tex.y-.955)/.0046,2.))*(.44+.56*stripe(tex.x*364.));
+      dye*=1.+(top?.084:.038)*weft+.027*weft*warp+.31*stitch;
+      vec3 lamp=vec3(.32,.34,.42)+vec3(.80,.75,.72)*L+vec3(.19,.23,.31)*F
+                 +vec3(.29,.32,.42)*R;
+      float gloss=(.034*pow(k,36.)*shadow+.008*pow(s,28.))*(.55+.45*nv);
+      float fuzz=pow(1.-nv,2.6)*(.013*F+.023*R+.008*L);
+      rgb=dye*lamp*head+vec3(.80,.86,1.)*(gloss+fuzz)*(inside?.25:1.);
+    }
+
+    vec3 encoded=1.055*pow(max(rgb,vec3(.0)),vec3(1./2.4))-.055;
+    color=vec4(mix(rgb*12.92,encoded,step(vec3(.0031308),rgb)),1.);
+  }`);
+
+  const objects = [
+    mesh((a,t)=>leg(a,t,-1),136,370,0),
+    mesh((a,t)=>leg(a,t,1),136,370,0),
+    mesh(skirt,pleats*23,77,1),
+    mesh(lining,pleats*23,22,4),
+    mesh(hem,pleats*23,7,1),
+    mesh(waist,228,30,2),
+    mesh(shirt,188,54,3)
+  ];
+  const shadowSize = 1536;
+  const depth = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,depth);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,shadowSize,shadowSize);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL);
+  const shadowFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,shadowFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,depth,0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+
+  const keyDir = unit([-.56,.68,.64]);
+  const keyTarget = [0,.94,0];
+  const keyEye = keyDir.map((x,i)=>keyTarget[i]+x*3.4);
+  const lightMatrix = product(orthographic(.68,1.26,1.5,5.4),view(keyEye,keyTarget));
+  const locations = Object.fromEntries(
+    ["projection","lightProjection","eye","keyDir","depthMap","material"].map(name=>[name,gl.getUniformLocation(renderProgram,name)])
+  );
+  gl.enable(gl.DEPTH_TEST);
+  function draw(location) {
+    for (const object of objects) {
+      if (location !== null) gl.uniform1i(location,object.material);
+      gl.bindVertexArray(object.vao);
+      gl.drawElements(gl.TRIANGLES,object.count,gl.UNSIGNED_INT,0);
+    }
+  }
+  gl.viewport(0,0,shadowSize,shadowSize);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(shadowProgram);
+  gl.uniformMatrix4fv(gl.getUniformLocation(shadowProgram,"projection"),false,lightMatrix);
+  draw(null);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.useProgram(renderProgram);
+  gl.uniformMatrix4fv(locations.lightProjection,false,lightMatrix);
+  gl.uniform3fv(locations.keyDir,keyDir);
+  gl.uniform1i(locations.depthMap,0);
+  gl.clearColor(245/255,245/255,247/255,1);
+
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let start, last=-Infinity;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const density = Math.min(window.devicePixelRatio||1,1.8);
+    const w = Math.max(1,Math.round(canvas.clientWidth*density));
+    const h = Math.max(1,Math.round(canvas.clientHeight*density));
+    const resized = w!==canvas.width || h!==canvas.height;
+    if (!resized && now-last<15) return;
+    if (still.matches && start!==undefined && !resized) return;
+    last=now;
+    if (start===undefined) start=now;
+    if (resized) {canvas.width=w; canvas.height=h;}
+    const t=still.matches ? 0 : (now-start)*.001;
+    const eye=[.66+.058*Math.sin(t*.42),.88+.015*Math.sin(t*.31),4.56];
+    const aim=[.012,.935,0];
+    const aspect=w/h;
+    const halfY=.2015;
+    const halfX=Math.max(halfY*aspect,.084);
+    gl.viewport(0,0,w,h);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniform3fv(locations.eye,eye);
+    gl.uniformMatrix4fv(locations.projection,false,product(perspective(halfX,halfY,.1,18),view(eye,aim)));
+    draw(locations.material);
+  }
+  frame(performance.now());
+})();
+</script>
+</body>
+</html>

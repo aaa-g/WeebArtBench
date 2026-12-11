@@ -1,0 +1,1517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beach Torso</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #E8F1F8;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #E8F1F8;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('c');
+  const gl = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    depth: true,
+    stencil: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: false
+  });
+  if (!gl) return;
+
+  // Exact host background: #E8F1F8
+  const BG_R = 232 / 255, BG_G = 241 / 255, BG_B = 248 / 255;
+
+  // =========================================================================
+  // Math Utilities
+  // =========================================================================
+  function clamp(x, a, b) { return x < a ? a : (x > b ? b : x); }
+  function mix(a, b, t) { return a + (b - a) * t; }
+  function smoothstep(e0, e1, x) {
+    const t = clamp((x - e0) / (e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function smin(a, b, k) {
+    const h = Math.max(k - Math.abs(a - b), 0.0) / k;
+    return Math.min(a, b) - h * h * h * k * (1.0 / 6.0);
+  }
+  function smax(a, b, k) {
+    return -smin(-a, -b, k);
+  }
+  function sdEllipsoid(px, py, pz, rx, ry, rz) {
+    const x0 = px / rx, y0 = py / ry, z0 = pz / rz;
+    const k0 = Math.sqrt(x0 * x0 + y0 * y0 + z0 * z0);
+    if (k0 < 1e-6) return -Math.min(rx, Math.min(ry, rz));
+    const x1 = x0 / rx, y1 = y0 / ry, z1 = z0 / rz;
+    const k1 = Math.sqrt(x1 * x1 + y1 * y1 + z1 * z1);
+    return k0 * (k0 - 1.0) / k1;
+  }
+  function sdTaperedCapsule(px, py, pz, ax, ay, az, bx, by, bz, r0, r1) {
+    const pax = px - ax, pay = py - ay, paz = pz - az;
+    const bax = bx - ax, bay = by - ay, baz = bz - az;
+    const len2 = bax * bax + bay * bay + baz * baz;
+    const h = clamp((pax * bax + pay * bay + paz * baz) / len2, 0.0, 1.0);
+    const dx = pax - bax * h, dy = pay - bay * h, dz = paz - baz * h;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz) - (r0 + (r1 - r0) * h);
+  }
+
+  function evalProfile(y, pts) {
+    const n = pts.length;
+    if (y <= pts[0][0]) return pts[0][1];
+    if (y >= pts[n - 1][0]) return pts[n - 1][1];
+    let i = 0;
+    while (i < n - 2 && y > pts[i + 1][0]) i++;
+    const y0 = pts[i][0], y1 = pts[i + 1][0];
+    const t = (y - y0) / (y1 - y0);
+    const s = t * t * (3 - 2 * t);
+    return pts[i][1] * (1 - s) + pts[i + 1][1] * s;
+  }
+
+  // =========================================================================
+  // Anatomical Torso + Neck + Shoulders + Upper Arms SDF
+  // Units: meters. Y=0.00 navel, Y=0.055 waist, Y=0.165 underbust,
+  // Y=0.212 chest apex, Y=0.335 clavicles, Y=0.445 chin underside.
+  // =========================================================================
+  const SPINE_Z = [
+    [-0.14,  0.004],
+    [-0.06,  0.008],
+    [ 0.00,  0.014],
+    [ 0.06,  0.017],
+    [ 0.14,  0.004],
+    [ 0.22, -0.012],
+    [ 0.30, -0.006],
+    [ 0.35,  0.004],
+    [ 0.45,  0.016]
+  ];
+
+  function spineX(y) {
+    return 0.0038 * Math.sin((y - 0.02) * 8.5) * smoothstep(-0.08, 0.12, y) * (1.0 - 0.6 * smoothstep(0.28, 0.42, y));
+  }
+  function spineZ(y) {
+    return evalProfile(y, SPINE_Z);
+  }
+
+  const TORSO_RX = [
+    [-0.14, 0.148],
+    [-0.08, 0.132],
+    [-0.03, 0.117],
+    [ 0.00, 0.110],
+    [ 0.055, 0.101],
+    [ 0.11, 0.112],
+    [ 0.16, 0.122],
+    [ 0.22, 0.128],
+    [ 0.285, 0.135],
+    [ 0.335, 0.140],
+    [ 0.365, 0.102],
+    [ 0.390, 0.047]
+  ];
+
+  const TORSO_RZF = [
+    [-0.14, 0.092],
+    [-0.06, 0.087],
+    [ 0.00, 0.081],
+    [ 0.055, 0.074],
+    [ 0.12, 0.083],
+    [ 0.18, 0.089],
+    [ 0.25, 0.086],
+    [ 0.31, 0.072],
+    [ 0.345, 0.052],
+    [ 0.385, 0.043]
+  ];
+
+  const TORSO_RZB = [
+    [-0.14, 0.096],
+    [-0.06, 0.086],
+    [ 0.00, 0.077],
+    [ 0.055, 0.072],
+    [ 0.13, 0.082],
+    [ 0.22, 0.094],
+    [ 0.30, 0.085],
+    [ 0.345, 0.064],
+    [ 0.385, 0.045]
+  ];
+
+  function bodySDF(px, py, pz, includeArms) {
+    const sx = spineX(py);
+    const sz = spineZ(py);
+    const lx = px - sx;
+    const lz = pz - sz;
+
+    // --- 1. Core Torso Loft ---
+    const yc = clamp(py, -0.14, 0.38);
+    const rx = evalProfile(yc, TORSO_RX);
+    let rz = lz >= 0.0 ? evalProfile(yc, TORSO_RZF) : evalProfile(yc, TORSO_RZB);
+
+    const frontFactor = smoothstep(0.0, 0.05, lz);
+    if (py > 0.04 && py < 0.24 && frontFactor > 0.0) {
+      const costal = Math.exp(-Math.pow((py - 0.125 - Math.abs(lx) * 0.18) / 0.032, 2)) *
+                     smoothstep(0.02, 0.08, Math.abs(lx)) * (1.0 - smoothstep(0.09, 0.13, Math.abs(lx))) * frontFactor;
+      rz += costal * 0.0035;
+    }
+    if (lz < 0.0 && py > -0.06 && py < 0.36) {
+      const backGroove = Math.exp(-Math.pow(lx / 0.024, 2)) * smoothstep(0.0, -0.04, lz) *
+                         smoothstep(-0.06, 0.05, py) * (1.0 - smoothstep(0.30, 0.36, py));
+      rz -= backGroove * 0.008;
+    }
+
+    const ex = lx / rx;
+    const ez = lz / rz;
+    const k0 = Math.sqrt(ex * ex + ez * ez);
+    let dTorso;
+    if (k0 < 1e-6) {
+      dTorso = -Math.min(rx, rz);
+    } else {
+      const gx = ex / rx, gz = ez / rz;
+      const k1 = Math.sqrt(gx * gx + gz * gz);
+      dTorso = k0 * (k0 - 1.0) / k1;
+    }
+    dTorso = smax(dTorso, py - 0.362, 0.045);
+
+    let d = dTorso;
+
+    // --- 2. Neck, Trapezius, SCM, Clavicles, Chin ---
+    if (py > 0.22) {
+      const dNeck = sdTaperedCapsule(px, py, pz,
+        sx, 0.315, sz + 0.002,
+        sx, 0.465, sz + 0.016,
+        0.0465, 0.0420);
+
+      const trapL = sdTaperedCapsule(px, py, pz,
+         0.026, 0.388, -0.016,
+         0.154, 0.334, -0.014,
+        0.025, 0.023);
+      const trapR = sdTaperedCapsule(px, py, pz,
+        -0.026, 0.388, -0.016,
+        -0.154, 0.338, -0.014,
+        0.025, 0.023);
+
+      d = smin(d, dNeck, 0.032);
+      d = smin(d, Math.min(trapL, trapR), 0.028);
+
+      const scmL = sdTaperedCapsule(px, py, pz,
+         0.039, 0.435, 0.002,
+         0.011, 0.335, 0.048,
+        0.0115, 0.0080);
+      const scmR = sdTaperedCapsule(px, py, pz,
+        -0.039, 0.435, 0.002,
+        -0.011, 0.335, 0.048,
+        0.0115, 0.0080);
+      d = smin(d, Math.min(scmL, scmR), 0.012);
+
+      if (py > 0.38) {
+        const dChin = sdEllipsoid(px - sx, py - 0.476, pz - 0.042, 0.055, 0.038, 0.056);
+        d = smin(d, dChin, 0.018);
+      }
+
+      if (py > 0.28 && py < 0.40) {
+        const clavL = sdTaperedCapsule(px, py, pz,
+           0.016, 0.333, 0.054,
+           0.145, 0.347, 0.006,
+          0.0078, 0.0092);
+        const clavR = sdTaperedCapsule(px, py, pz,
+          -0.016, 0.333, 0.054,
+          -0.145, 0.350, 0.006,
+          0.0078, 0.0092);
+        d = smin(d, Math.min(clavL, clavR), 0.010);
+
+        const fossaL = sdEllipsoid(px - 0.072, py - 0.354, pz - 0.036, 0.042, 0.016, 0.022);
+        const fossaR = sdEllipsoid(px + 0.072, py - 0.356, pz - 0.036, 0.042, 0.016, 0.022);
+        d = smax(d, -Math.min(fossaL, fossaR), 0.012);
+
+        const notch = sdEllipsoid(px - sx, py - 0.340, pz - 0.056, 0.015, 0.015, 0.016);
+        d = smax(d, -notch, 0.010);
+      }
+    }
+
+    // --- 3. Shoulders (Deltoids) & Upper Arms ---
+    if (includeArms && Math.abs(px) > 0.07) {
+      const deltL = sdEllipsoid(px - 0.160, py - 0.312, pz + 0.010, 0.041, 0.047, 0.043);
+      const deltR = sdEllipsoid(px + 0.159, py - 0.316, pz + 0.010, 0.041, 0.047, 0.043);
+      const armL = sdTaperedCapsule(px, py, pz,
+         0.166, 0.302, -0.010,
+         0.206, -0.020, -0.022,
+        0.039, 0.033);
+      const armR = sdTaperedCapsule(px, py, pz,
+        -0.165, 0.306, -0.010,
+        -0.198, -0.020, -0.020,
+        0.039, 0.033);
+
+      const dArmL = smin(deltL, armL, 0.024);
+      const dArmR = smin(deltR, armR, 0.024);
+
+      if (py > 0.21) {
+        const axL = sdTaperedCapsule(px, py, pz,
+           0.095, 0.275, 0.052,
+           0.155, 0.300, 0.008,
+          0.023, 0.021);
+        const axR = sdTaperedCapsule(px, py, pz,
+          -0.095, 0.275, 0.052,
+          -0.155, 0.304, 0.008,
+          0.023, 0.021);
+        d = smin(d, Math.min(axL, axR), 0.020);
+      }
+      d = smin(d, Math.min(dArmL, dArmR), 0.018);
+    }
+
+    // --- 4. Natural Chest / Breasts (Anatomical Teardrop Shape) ---
+    if (py > 0.10 && py < 0.34 && pz > -0.02) {
+      let dBreasts = 1e6;
+      for (let s = -1; s <= 1; s += 2) {
+        const cx = sx + s * 0.065;
+        const cy = 0.212 + (s < 0 ? 0.0015 : 0.0);
+        const cz = sz + 0.078;
+
+        const bx = px - cx;
+        const by = py - cy;
+        const bz = pz - cz;
+
+        const ang = s * 0.24;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const rbx = bx * ca - bz * sa;
+        const rbz = bx * sa + bz * ca;
+
+        const upT = clamp(by / 0.080, 0.0, 1.0);
+        const shiftedZ = rbz + upT * upT * 0.036;
+        const rxB = 0.057 * (1.0 - 0.16 * upT);
+        const ryB = by >= 0.0 ? 0.076 : 0.048;
+        const rzB = 0.063 * (1.0 - 0.18 * upT);
+
+        const dB = sdEllipsoid(rbx, by, shiftedZ, rxB, ryB, rzB);
+        if (dB < dBreasts) dBreasts = dB;
+      }
+
+      const breastBlend = mix(0.011, 0.032, smoothstep(0.165, 0.255, py));
+      d = smin(d, dBreasts, breastBlend);
+    }
+
+    // --- 5. Subtle Abdominal Definition & Navel ---
+    if (lz > 0.02 && py > -0.10 && py < 0.18) {
+      const laY = smoothstep(-0.015, 0.025, py) * (1.0 - smoothstep(0.12, 0.165, py));
+      const la = Math.exp(-Math.pow(lx / 0.013, 2)) * laY * 0.0022;
+
+      const lsY = smoothstep(-0.04, 0.02, py) * (1.0 - smoothstep(0.10, 0.145, py));
+      const lsX = Math.abs(lx) - (0.046 + 0.006 * smoothstep(0.0, 0.10, py));
+      const ls = Math.exp(-Math.pow(lsX / 0.016, 2)) * lsY * 0.0020;
+
+      d += (la + ls) * frontFactor;
+
+      if (Math.abs(lx) < 0.025 && Math.abs(py) < 0.028) {
+        const navelZ = spineZ(0.0) + evalProfile(0.0, TORSO_RZF);
+        const nz = pz - navelZ;
+        if (nz > -0.025) {
+          const dNavelPit = sdEllipsoid(lx, py, nz - 0.003, 0.0052, 0.0085, 0.0095);
+          d = smax(d, -dNavelPit, 0.0055);
+          const hood = Math.exp(-(lx * lx / 0.00007 + Math.pow((py - 0.0095) / 0.006, 2))) * smoothstep(-0.01, 0.005, nz);
+          d -= hood * 0.0012;
+        }
+      }
+    }
+
+    return d;
+  }
+
+  function bodyGrad(x, y, z, out, includeArms) {
+    const e = 0.0014;
+    const dx = bodySDF(x + e, y, z, includeArms) - bodySDF(x - e, y, z, includeArms);
+    const dy = bodySDF(x, y + e, z, includeArms) - bodySDF(x, y - e, z, includeArms);
+    const dz = bodySDF(x, y, z + e, includeArms) - bodySDF(x, y, z - e, includeArms);
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1.0;
+    out[0] = dx / len;
+    out[1] = dy / len;
+    out[2] = dz / len;
+    return out;
+  }
+
+  function projectOntoBody(p, offset, iters, includeArms) {
+    const g = [0, 0, 0];
+    for (let i = 0; i < iters; i++) {
+      const d = bodySDF(p[0], p[1], p[2], includeArms) - offset;
+      bodyGrad(p[0], p[1], p[2], g, includeArms);
+      p[0] -= d * g[0];
+      p[1] -= d * g[1];
+      p[2] -= d * g[2];
+    }
+    return p;
+  }
+
+  function fixWinding(positions, normals, indices) {
+    for (let i = 0; i < indices.length; i += 3) {
+      const i0 = indices[i] * 3, i1 = indices[i + 1] * 3, i2 = indices[i + 2] * 3;
+      const ax = positions[i1] - positions[i0], ay = positions[i1 + 1] - positions[i0 + 1], az = positions[i1 + 2] - positions[i0 + 2];
+      const bx = positions[i2] - positions[i0], by = positions[i2 + 1] - positions[i0 + 1], bz = positions[i2 + 2] - positions[i0 + 2];
+      const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+      const nx = normals[i0] + normals[i1] + normals[i2];
+      const ny = normals[i0 + 1] + normals[i1 + 1] + normals[i2 + 1];
+      const nz = normals[i0 + 2] + normals[i1 + 2] + normals[i2 + 2];
+      if (cx * nx + cy * ny + cz * nz < 0) {
+        const tmp = indices[i + 1];
+        indices[i + 1] = indices[i + 2];
+        indices[i + 2] = tmp;
+      }
+    }
+  }
+
+  // =========================================================================
+  // 2-Level Sparse Surface Nets Mesh Extraction for the Body
+  // =========================================================================
+  function buildBodyMesh() {
+    const minX = -0.245, maxX = 0.245;
+    const minY = -0.105, maxY = 0.468;
+    const minZ = -0.135, maxZ = 0.175;
+    const h = 0.0052;
+
+    const nx = Math.ceil((maxX - minX) / h) + 1;
+    const ny = Math.ceil((maxY - minY) / h) + 1;
+    const nz = Math.ceil((maxZ - minZ) / h) + 1;
+
+    const B = 4;
+    const cnx = Math.ceil(nx / B);
+    const cny = Math.ceil(ny / B);
+    const cnz = Math.ceil(nz / B);
+    const blockRadius = B * h * 0.92 + 0.018;
+
+    const totalFine = nx * ny * nz;
+    const field = new Float32Array(totalFine);
+    field.fill(1.0);
+
+    const active = new Uint8Array(cnx * cny * cnz);
+    for (let cz = 0; cz < cnz; cz++) {
+      const pz = minZ + (cz * B + B * 0.5) * h;
+      for (let cy = 0; cy < cny; cy++) {
+        const py = minY + (cy * B + B * 0.5) * h;
+        for (let cx = 0; cx < cnx; cx++) {
+          const px = minX + (cx * B + B * 0.5) * h;
+          const d = bodySDF(px, py, pz, true);
+          if (Math.abs(d) < blockRadius) {
+            active[(cz * cny + cy) * cnx + cx] = 1;
+          } else if (d < 0) {
+            active[(cz * cny + cy) * cnx + cx] = 2;
+          }
+        }
+      }
+    }
+
+    for (let cz = 0; cz < cnz; cz++) {
+      for (let cy = 0; cy < cny; cy++) {
+        for (let cx = 0; cx < cnx; cx++) {
+          const state = active[(cz * cny + cy) * cnx + cx];
+          if (state === 0) continue;
+          const z0 = cz * B, z1 = Math.min(z0 + B, nz);
+          const y0 = cy * B, y1 = Math.min(y0 + B, ny);
+          const x0 = cx * B, x1 = Math.min(x0 + B, nx);
+          if (state === 2) {
+            for (let z = z0; z < z1; z++) {
+              const zOff = z * ny * nx;
+              for (let y = y0; y < y1; y++) {
+                const yOff = zOff + y * nx;
+                for (let x = x0; x < x1; x++) field[yOff + x] = -1.0;
+              }
+            }
+          } else {
+            for (let z = z0; z < z1; z++) {
+              const pz = minZ + z * h;
+              const zOff = z * ny * nx;
+              for (let y = y0; y < y1; y++) {
+                const py = minY + y * h;
+                const yOff = zOff + y * nx;
+                for (let x = x0; x < x1; x++) {
+                  const px = minX + x * h;
+                  field[yOff + x] = bodySDF(px, py, pz, true);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const cellVert = new Int32Array(totalFine);
+    cellVert.fill(-1);
+
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    const aos = [];
+
+    const edges = [
+      [0, 1], [2, 3], [4, 5], [6, 7],
+      [0, 2], [1, 3], [4, 6], [5, 7],
+      [0, 4], [1, 5], [2, 6], [3, 7]
+    ];
+    const cornerOff = [
+      [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
+      [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]
+    ];
+    const cVal = new Float32Array(8);
+    const g = [0, 0, 0];
+
+    const strideY = nx;
+    const strideZ = nx * ny;
+
+    for (let z = 0; z < nz - 1; z++) {
+      for (let y = 0; y < ny - 1; y++) {
+        for (let x = 0; x < nx - 1; x++) {
+          const base = z * strideZ + y * strideY + x;
+          let mask = 0;
+          cVal[0] = field[base];                          if (cVal[0] < 0) mask |= 1;
+          cVal[1] = field[base + 1];                      if (cVal[1] < 0) mask |= 2;
+          cVal[2] = field[base + strideY];                if (cVal[2] < 0) mask |= 4;
+          cVal[3] = field[base + strideY + 1];            if (cVal[3] < 0) mask |= 8;
+          cVal[4] = field[base + strideZ];                if (cVal[4] < 0) mask |= 16;
+          cVal[5] = field[base + strideZ + 1];            if (cVal[5] < 0) mask |= 32;
+          cVal[6] = field[base + strideZ + strideY];      if (cVal[6] < 0) mask |= 64;
+          cVal[7] = field[base + strideZ + strideY + 1];  if (cVal[7] < 0) mask |= 128;
+
+          if (mask === 0 || mask === 255) continue;
+
+          let sx = 0, sy = 0, sz = 0, count = 0;
+          for (let e = 0; e < 12; e++) {
+            const a = edges[e][0], b = edges[e][1];
+            const va = cVal[a], vb = cVal[b];
+            if ((va < 0) !== (vb < 0)) {
+              const t = va / (va - vb);
+              sx += mix(cornerOff[a][0], cornerOff[b][0], t);
+              sy += mix(cornerOff[a][1], cornerOff[b][1], t);
+              sz += mix(cornerOff[a][2], cornerOff[b][2], t);
+              count++;
+            }
+          }
+          if (count === 0) continue;
+
+          let vx = minX + (x + sx / count) * h;
+          let vy = minY + (y + sy / count) * h;
+          let vz = minZ + (z + sz / count) * h;
+
+          for (let it = 0; it < 2; it++) {
+            const d = bodySDF(vx, vy, vz, true);
+            bodyGrad(vx, vy, vz, g, true);
+            vx -= d * g[0];
+            vy -= d * g[1];
+            vz -= d * g[2];
+          }
+          bodyGrad(vx, vy, vz, g, true);
+
+          let occ = 0.0;
+          const r1 = 0.008, r2 = 0.022, r3 = 0.048;
+          occ += Math.max(0, r1 - bodySDF(vx + g[0] * r1, vy + g[1] * r1, vz + g[2] * r1, true)) * 18.0;
+          occ += Math.max(0, r2 - bodySDF(vx + g[0] * r2, vy + g[1] * r2, vz + g[2] * r2, true)) * 9.0;
+          occ += Math.max(0, r3 - bodySDF(vx + g[0] * r3, vy + g[1] * r3, vz + g[2] * r3, true)) * 4.5;
+          const ao = clamp(1.0 - occ * 0.55, 0.25, 1.0);
+
+          const vIdx = positions.length / 3;
+          cellVert[base] = vIdx;
+          positions.push(vx, vy, vz);
+          normals.push(g[0], g[1], g[2]);
+          uvs.push(Math.atan2(vx, vz) / (2 * Math.PI) + 0.5, vy);
+          aos.push(ao);
+        }
+      }
+    }
+
+    const indices = [];
+    function pushQuad(v0, v1, v2, v3, flip) {
+      if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return;
+      if (flip) {
+        indices.push(v0, v2, v1, v0, v3, v2);
+      } else {
+        indices.push(v0, v1, v2, v0, v2, v3);
+      }
+    }
+
+    for (let z = 1; z < nz - 1; z++) {
+      for (let y = 1; y < ny - 1; y++) {
+        for (let x = 1; x < nx - 1; x++) {
+          const base = z * strideZ + y * strideY + x;
+          const v0 = field[base] < 0;
+
+          if (v0 !== (field[base + 1] < 0)) {
+            pushQuad(cellVert[base - strideY - strideZ], cellVert[base - strideZ], cellVert[base], cellVert[base - strideY], !v0);
+          }
+          if (v0 !== (field[base + strideY] < 0)) {
+            pushQuad(cellVert[base - 1 - strideZ], cellVert[base - 1], cellVert[base], cellVert[base - strideZ], !v0);
+          }
+          if (v0 !== (field[base + strideZ] < 0)) {
+            pushQuad(cellVert[base - 1 - strideY], cellVert[base - strideY], cellVert[base], cellVert[base - 1], !v0);
+          }
+        }
+      }
+    }
+
+    const posArr = new Float32Array(positions);
+    const normArr = new Float32Array(normals);
+    const idxArr = new Uint32Array(indices);
+    fixWinding(posArr, normArr, idxArr);
+
+    return {
+      positions: posArr,
+      normals: normArr,
+      uvs: new Float32Array(uvs),
+      aos: new Float32Array(aos),
+      indices: idxArr
+    };
+  }
+
+  // =========================================================================
+  // Ray-march onto torso-only SDF (clears upper arms cleanly)
+  // =========================================================================
+  function rayOntoTorso(ox, oy, oz, dx, dy, dz, offset, maxDist) {
+    let t = 0.0;
+    for (let i = 0; i < 44; i++) {
+      const px = ox + dx * t;
+      const py = oy + dy * t;
+      const pz = oz + dz * t;
+      const d = bodySDF(px, py, pz, false) - offset;
+      if (d < 0.00025) break;
+      t += Math.max(d * 0.72, 0.0005);
+      if (t > maxDist) break;
+    }
+    const p = [ox + dx * t, oy + dy * t, oz + dz * t];
+    projectOntoBody(p, offset, 4, false);
+    return p;
+  }
+
+  // =========================================================================
+  // Procedural Bikini Top Geometry
+  // =========================================================================
+  function buildBikiniMeshes() {
+    const fabricPos = [];
+    const fabricNorm = [];
+    const fabricUV = [];
+    const fabricAO = [];
+    const fabricIdx = [];
+
+    const goldPos = [];
+    const goldNorm = [];
+    const goldUV = [];
+    const goldAO = [];
+    const goldIdx = [];
+
+    const contactPts = [];
+    const apexPositions = [];
+
+    // --- 1. Left & Right Triangle Cups ---
+    const NU = 44, NV = 44;
+    const g = [0, 0, 0];
+
+    for (let side = -1; side <= 1; side += 2) {
+      const baseVertex = fabricPos.length / 3;
+      const ox = spineX(0.21) + side * 0.050;
+      const oz = spineZ(0.21) + 0.025;
+
+      const grid = new Array((NV + 1) * (NU + 1));
+      const gridN = new Array((NV + 1) * (NU + 1));
+
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV;
+        for (let i = 0; i <= NU; i++) {
+          const u = (i / NU) * 2.0 - 1.0;
+
+          const catenary = -0.055 * Math.sin(Math.PI * v);
+          const phiInner = mix(-0.30, 0.14, v) - catenary;
+          const phiOuter = mix(1.06, 0.27, v) + catenary * 1.25;
+          const phi = mix(phiInner, phiOuter, (u + 1.0) * 0.5);
+
+          const yBot = 0.165 + 0.008 * smoothstep(-0.2, 1.0, u) + (side < 0 ? 0.0015 : 0.0);
+          const yTop = 0.283 + (side < 0 ? 0.0015 : 0.0);
+          const y = mix(yBot, yTop, v);
+
+          const rx = side * Math.sin(phi);
+          const rz = Math.cos(phi);
+
+          const edgeDist = Math.min(1.0 - Math.abs(u), Math.min(v, 1.0 - v));
+          const hemLift = smoothstep(0.0, 0.05, edgeDist) * (1.0 - smoothstep(0.05, 0.12, edgeDist)) * 0.0007;
+
+          const gatherEnv = Math.pow(1.0 - smoothstep(0.0, 0.50, v), 1.55) * smoothstep(0.02, 0.14, 1.0 - Math.abs(u));
+          const pleat = Math.sin(u * Math.PI * 5.5 + side * 0.4) * 0.0015 * gatherEnv;
+
+          const baseOffset = 0.0024 + hemLift + pleat;
+
+          const startR = 0.16;
+          const p = rayOntoTorso(
+            ox + rx * startR, y, oz + rz * startR,
+            -rx, 0.0, -rz,
+            baseOffset, 0.15
+          );
+
+          if (i === 0 || i === NU || j === 0 || j === NV) {
+            bodyGrad(p[0], p[1], p[2], g, false);
+            p[0] -= g[0] * 0.0018;
+            p[1] -= g[1] * 0.0018;
+            p[2] -= g[2] * 0.0018;
+          }
+
+          grid[j * (NU + 1) + i] = p;
+          if ((i % 4 === 0 && j % 4 === 0) || i === 0 || i === NU || j === 0 || j === NV) {
+            contactPts.push(p[0], p[1], p[2], 0.011);
+          }
+        }
+      }
+
+      const apexP = grid[NV * (NU + 1) + Math.floor(NU / 2)];
+      apexPositions.push({ side, pos: [apexP[0], apexP[1], apexP[2]] });
+
+      for (let j = 0; j <= NV; j++) {
+        for (let i = 0; i <= NU; i++) {
+          const i0 = Math.max(0, i - 1), i1 = Math.min(NU, i + 1);
+          const j0 = Math.max(0, j - 1), j1 = Math.min(NV, j + 1);
+          const pL = grid[j * (NU + 1) + i0];
+          const pR = grid[j * (NU + 1) + i1];
+          const pD = grid[j0 * (NU + 1) + i];
+          const pU = grid[j1 * (NU + 1) + i];
+
+          const duX = pR[0] - pL[0], duY = pR[1] - pL[1], duZ = pR[2] - pL[2];
+          const dvX = pU[0] - pD[0], dvY = pU[1] - pD[1], dvZ = pU[2] - pD[2];
+
+          let nx = duY * dvZ - duZ * dvY;
+          let ny = duZ * dvX - duX * dvZ;
+          let nz = duX * dvY - duY * dvX;
+          if (side < 0) { nx = -nx; ny = -ny; nz = -nz; }
+
+          const len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0;
+          nx /= len; ny /= len; nz /= len;
+
+          const p = grid[j * (NU + 1) + i];
+          bodyGrad(p[0], p[1], p[2], g, false);
+          if (nx * g[0] + ny * g[1] + nz * g[2] < 0) {
+            nx = -nx; ny = -ny; nz = -nz;
+          }
+          gridN[j * (NU + 1) + i] = [nx, ny, nz];
+        }
+      }
+
+      for (let j = 0; j <= NV; j++) {
+        const v = j / NV;
+        for (let i = 0; i <= NU; i++) {
+          const u = (i / NU) * 2.0 - 1.0;
+          const p = grid[j * (NU + 1) + i];
+          const n = gridN[j * (NU + 1) + i];
+          fabricPos.push(p[0], p[1], p[2]);
+          fabricNorm.push(n[0], n[1], n[2]);
+          fabricUV.push((u + 1.0) * 0.5, v);
+          fabricAO.push(mix(0.84, 1.0, smoothstep(0.0, 0.20, v)));
+        }
+      }
+
+      for (let j = 0; j < NV; j++) {
+        for (let i = 0; i < NU; i++) {
+          const a = baseVertex + j * (NU + 1) + i;
+          const b = a + 1;
+          const c = a + (NU + 1);
+          const d = c + 1;
+          if (side > 0) {
+            fabricIdx.push(a, b, d, a, d, c);
+          } else {
+            fabricIdx.push(a, d, b, a, c, d);
+          }
+        }
+      }
+    }
+
+    function addStrapTube(pts, closed, halfW, halfT, uvScaleV) {
+      const nPts = pts.length;
+      const segs = 12;
+      const baseV = fabricPos.length / 3;
+      const g = [0, 0, 0];
+
+      for (let i = 0; i < nPts; i++) {
+        const p = pts[i];
+        const prev = pts[closed ? (i - 1 + nPts) % nPts : Math.max(0, i - 1)];
+        const next = pts[closed ? (i + 1) % nPts : Math.min(nPts - 1, i + 1)];
+
+        let tx = next[0] - prev[0], ty = next[1] - prev[1], tz = next[2] - prev[2];
+        const tLen = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1.0;
+        tx /= tLen; ty /= tLen; tz /= tLen;
+
+        bodyGrad(p[0], p[1], p[2], g, false);
+        const dotTN = tx * g[0] + ty * g[1] + tz * g[2];
+        let nx = g[0] - tx * dotTN, ny = g[1] - ty * dotTN, nz = g[2] - tz * dotTN;
+        const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0;
+        nx /= nLen; ny /= nLen; nz /= nLen;
+
+        const bx = ty * nz - tz * ny;
+        const by = tz * nx - tx * nz;
+        const bz = tx * ny - ty * nx;
+
+        const vCoord = (i / (nPts - 1)) * uvScaleV;
+
+        for (let s = 0; s <= segs; s++) {
+          const a = (s / segs) * Math.PI * 2.0;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const cx = p[0] + (bx * ca * halfW) + (nx * (sa * halfT + halfT * 0.35));
+          const cy = p[1] + (by * ca * halfW) + (ny * (sa * halfT + halfT * 0.35));
+          const cz = p[2] + (bz * ca * halfW) + (nz * (sa * halfT + halfT * 0.35));
+
+          let snx = bx * (ca / halfW) + nx * (sa / halfT);
+          let sny = by * (ca / halfW) + ny * (sa / halfT);
+          let snz = bz * (ca / halfW) + nz * (sa / halfT);
+          const snLen = Math.sqrt(snx * snx + sny * sny + snz * snz) || 1.0;
+          snx /= snLen; sny /= snLen; snz /= snLen;
+
+          fabricPos.push(cx, cy, cz);
+          fabricNorm.push(snx, sny, snz);
+          fabricUV.push(s / segs, 2.5 + vCoord);
+          fabricAO.push(0.92 + 0.08 * Math.max(0, sa));
+        }
+
+        if (i % 2 === 0) contactPts.push(p[0], p[1], p[2], halfW * 2.3);
+      }
+
+      const ring = segs + 1;
+      const limit = closed ? nPts : nPts - 1;
+      for (let i = 0; i < limit; i++) {
+        const iNext = (i + 1) % nPts;
+        for (let s = 0; s < segs; s++) {
+          const a = baseV + i * ring + s;
+          const b = a + 1;
+          const c = baseV + iNext * ring + s;
+          const d = c + 1;
+          fabricIdx.push(a, c, d, a, d, b);
+        }
+      }
+    }
+
+    // --- 2. Underbust / Back Band Strap ---
+    const bandPts = [];
+    const NBAND = 96;
+    for (let i = 0; i < NBAND; i++) {
+      const ang = (i / NBAND) * Math.PI * 2.0;
+      const dx = Math.sin(ang);
+      const dz = Math.cos(ang);
+      const y = 0.163 + 0.006 * (1.0 - Math.max(0, dz));
+      const p = rayOntoTorso(dx * 0.22, y, dz * 0.22, -dx, 0.0, -dz, 0.0014, 0.20);
+      bandPts.push(p);
+    }
+    for (let iter = 0; iter < 5; iter++) {
+      for (let i = 0; i < NBAND; i++) {
+        const p = bandPts[i];
+        if (p[2] > 0.05 && Math.abs(p[0]) < 0.032) {
+          const prev = bandPts[(i - 1 + NBAND) % NBAND];
+          const next = bandPts[(i + 1) % NBAND];
+          const avgZ = (prev[2] + next[2]) * 0.5;
+          if (avgZ > p[2]) p[2] = mix(p[2], avgZ, 0.65);
+        }
+      }
+    }
+    addStrapTube(bandPts, true, 0.0042, 0.0023, 8.0);
+
+    // --- 3. Left & Right Halter Neck Straps ---
+    for (const ap of apexPositions) {
+      const s = ap.side;
+      const p0 = ap.pos;
+      const ctrl = [
+        [p0[0], p0[1] - 0.004, p0[2] + 0.001],
+        [s * 0.062, 0.312, 0.088],
+        [s * 0.054, 0.348, 0.048],
+        [s * 0.055, 0.368, 0.002],
+        [s * 0.042, 0.364, -0.044],
+        [s * 0.004, 0.354, -0.054]
+      ];
+      const NSTRAP = 48;
+      const strapPts = [];
+      for (let i = 0; i <= NSTRAP; i++) {
+        const t = i / NSTRAP;
+        const segF = t * (ctrl.length - 1);
+        const k = Math.min(Math.floor(segF), ctrl.length - 2);
+        const lt = segF - k;
+        const c0 = ctrl[Math.max(0, k - 1)];
+        const c1 = ctrl[k];
+        const c2 = ctrl[k + 1];
+        const c3 = ctrl[Math.min(ctrl.length - 1, k + 2)];
+
+        const p = [0, 0, 0];
+        for (let m = 0; m < 3; m++) {
+          const lt2 = lt * lt, lt3 = lt2 * lt;
+          p[m] = 0.5 * (
+            (2 * c1[m]) +
+            (-c0[m] + c2[m]) * lt +
+            (2 * c0[m] - 5 * c1[m] + 4 * c2[m] - c3[m]) * lt2 +
+            (-c0[m] + 3 * c1[m] - 3 * c2[m] + c3[m]) * lt3
+          );
+        }
+        projectOntoBody(p, 0.0014, 6, false);
+        strapPts.push(p);
+      }
+
+      for (let iter = 0; iter < 6; iter++) {
+        for (let i = 1; i < NSTRAP; i++) {
+          const p = strapPts[i];
+          const prev = strapPts[i - 1], next = strapPts[i + 1];
+          const mx = (prev[0] + next[0]) * 0.5;
+          const my = (prev[1] + next[1]) * 0.5;
+          const mz = (prev[2] + next[2]) * 0.5;
+          if (bodySDF(mx, my, mz, false) > 0.0014) {
+            p[0] = mix(p[0], mx, 0.5);
+            p[1] = mix(p[1], my, 0.5);
+            p[2] = mix(p[2], mz, 0.5);
+          }
+        }
+      }
+      addStrapTube(strapPts, false, 0.0040, 0.0021, 5.0);
+    }
+
+    // --- 4. Delicate Brushed-Gold Apex Rings ---
+    for (const ap of apexPositions) {
+      const p = [ap.pos[0], ap.pos[1] - 0.001, ap.pos[2]];
+      bodyGrad(p[0], p[1], p[2], g, false);
+      p[0] += g[0] * 0.0022;
+      p[1] += g[1] * 0.0022;
+      p[2] += g[2] * 0.0022;
+
+      let ux = 0, uy = 1, uz = 0;
+      const dotU = ux * g[0] + uy * g[1] + uz * g[2];
+      ux -= g[0] * dotU; uy -= g[1] * dotU; uz -= g[2] * dotU;
+      const uLen = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1.0;
+      ux /= uLen; uy /= uLen; uz /= uLen;
+      const vx = g[1] * uz - g[2] * uy;
+      const vy = g[2] * ux - g[0] * uz;
+      const vz = g[0] * uy - g[1] * ux;
+
+      const R = 0.0056, r = 0.0015;
+      const nMaj = 20, nMin = 10;
+      const baseG = goldPos.length / 3;
+      for (let i = 0; i <= nMaj; i++) {
+        const a = (i / nMaj) * Math.PI * 2.0;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const rx = ux * ca + vx * sa;
+        const ry = uy * ca + vy * sa;
+        const rz = uz * ca + vz * sa;
+        for (let j = 0; j <= nMin; j++) {
+          const b = (j / nMin) * Math.PI * 2.0;
+          const cb = Math.cos(b), sb = Math.sin(b);
+          const nx = rx * cb + g[0] * sb;
+          const ny = ry * cb + g[1] * sb;
+          const nz = rz * cb + g[2] * sb;
+          goldPos.push(p[0] + rx * R + nx * r, p[1] + ry * R + ny * r, p[2] + rz * R + nz * r);
+          goldNorm.push(nx, ny, nz);
+          goldUV.push(i / nMaj, j / nMin);
+          goldAO.push(1.0);
+        }
+      }
+      const ring = nMin + 1;
+      for (let i = 0; i < nMaj; i++) {
+        for (let j = 0; j < nMin; j++) {
+          const a = baseG + i * ring + j;
+          const b = a + 1;
+          const c = a + ring;
+          const d = c + 1;
+          goldIdx.push(a, c, d, a, d, b);
+        }
+      }
+    }
+
+    const fPos = new Float32Array(fabricPos);
+    const fNorm = new Float32Array(fabricNorm);
+    const fIdx = new Uint32Array(fabricIdx);
+    fixWinding(fPos, fNorm, fIdx);
+
+    const gPos = new Float32Array(goldPos);
+    const gNorm = new Float32Array(goldNorm);
+    const gIdx = new Uint32Array(goldIdx);
+    fixWinding(gPos, gNorm, gIdx);
+
+    return {
+      fabric: {
+        positions: fPos,
+        normals: fNorm,
+        uvs: new Float32Array(fabricUV),
+        aos: new Float32Array(fabricAO),
+        indices: fIdx
+      },
+      gold: {
+        positions: gPos,
+        normals: gNorm,
+        uvs: new Float32Array(goldUV),
+        aos: new Float32Array(goldAO),
+        indices: gIdx
+      },
+      contactPts
+    };
+  }
+
+  function bakeContactAO(bodyMesh, contactPts) {
+    const pos = bodyMesh.positions;
+    const aos = bodyMesh.aos;
+    const nV = pos.length / 3;
+    const nC = contactPts.length / 4;
+
+    for (let i = 0; i < nV; i++) {
+      const vx = pos[i * 3], vy = pos[i * 3 + 1], vz = pos[i * 3 + 2];
+      if (vy < 0.135 || vy > 0.395) continue;
+      let minNormDist = 1.0;
+      for (let j = 0; j < nC; j++) {
+        const cx = contactPts[j * 4];
+        const cy = contactPts[j * 4 + 1];
+        const cz = contactPts[j * 4 + 2];
+        const rad = contactPts[j * 4 + 3];
+        const dx = vx - cx, dy = vy - cy, dz = vz - cz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < rad * rad) {
+          const nd = Math.sqrt(d2) / rad;
+          if (nd < minNormDist) minNormDist = nd;
+        }
+      }
+      if (minNormDist < 1.0) {
+        const s = smoothstep(0.18, 1.0, minNormDist);
+        aos[i] *= mix(0.68, 1.0, s);
+      }
+    }
+  }
+
+  // =========================================================================
+  // Matrix Math (Column-Major Float32Array)
+  // =========================================================================
+  function mat4Perspective(fovY, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovY * 0.5);
+    const nf = 1.0 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0
+    ]);
+  }
+
+  function mat4Ortho(l, r, b, t, n, f) {
+    const lr = 1 / (l - r), bt = 1 / (b - t), nf = 1 / (n - f);
+    return new Float32Array([
+      -2 * lr, 0, 0, 0,
+      0, -2 * bt, 0, 0,
+      0, 0, 2 * nf, 0,
+      (l + r) * lr, (t + b) * bt, (f + n) * nf, 1
+    ]);
+  }
+
+  function mat4LookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let len = Math.hypot(zx, zy, zz) || 1;
+    zx /= len; zy /= len; zz /= len;
+
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    len = Math.hypot(xx, xy, xz) || 1;
+    xx /= len; xy /= len; xz /= len;
+
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1
+    ]);
+  }
+
+  function mat4Mul(a, b) {
+    const out = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      out[c * 4 + 0] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+      out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+      out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+      out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+    }
+    return out;
+  }
+
+  // =========================================================================
+  // Shaders (WebGL2 GLSL 300 es)
+  // =========================================================================
+  const ANIM_CHUNK = `
+    vec3 applyIdleMotion(vec3 p, float t) {
+      float breath = 0.5 - 0.5 * cos(t * 1.45);
+      float chestEnv = exp(-pow((p.y - 0.215) / 0.115, 2.0));
+      float frontEnv = smoothstep(-0.04, 0.07, p.z);
+      float riseEnv = smoothstep(0.05, 0.34, p.y);
+
+      vec3 q = p;
+      q.z += breath * 0.0022 * chestEnv * frontEnv;
+      q.x *= 1.0 + breath * 0.0075 * chestEnv;
+      q.y += breath * 0.0014 * riseEnv;
+
+      float sway = sin(t * 0.62) * 0.0030;
+      float swayEnv = smoothstep(-0.08, 0.36, p.y);
+      q.x += sway * swayEnv;
+
+      float twist = sin(t * 0.48 + 0.7) * 0.016 * swayEnv;
+      float ct = cos(twist), st = sin(twist);
+      q.xz = mat2(ct, -st, st, ct) * q.xz;
+      return q;
+    }
+  `;
+
+  const SHADOW_VS = `#version 300 es
+    precision highp float;
+    layout(location = 0) in vec3 aPos;
+    uniform mat4 uLightVP;
+    uniform float uTime;
+    ${ANIM_CHUNK}
+    void main() {
+      vec3 p = applyIdleMotion(aPos, uTime);
+      gl_Position = uLightVP * vec4(p, 1.0);
+    }
+  `;
+
+  const SHADOW_FS = `#version 300 es
+    precision highp float;
+    void main() {}
+  `;
+
+  const MAIN_VS = `#version 300 es
+    precision highp float;
+    layout(location = 0) in vec3 aPos;
+    layout(location = 1) in vec3 aNorm;
+    layout(location = 2) in vec2 aUV;
+    layout(location = 3) in float aAO;
+
+    uniform mat4 uVP;
+    uniform mat4 uLightVP;
+    uniform float uTime;
+
+    out vec3 vWorldPos;
+    out vec3 vObjPos;
+    out vec3 vNorm;
+    out vec2 vUV;
+    out float vAO;
+    out vec4 vLightSpacePos;
+
+    ${ANIM_CHUNK}
+
+    void main() {
+      vec3 p = applyIdleMotion(aPos, uTime);
+      float swayEnv = smoothstep(-0.08, 0.36, aPos.y);
+      float twist = sin(uTime * 0.48 + 0.7) * 0.016 * swayEnv;
+      float ct = cos(twist), st = sin(twist);
+      vec3 n = aNorm;
+      n.xz = mat2(ct, -st, st, ct) * n.xz;
+
+      vWorldPos = p;
+      vObjPos = aPos;
+      vNorm = normalize(n);
+      vUV = aUV;
+      vAO = aAO;
+      vLightSpacePos = uLightVP * vec4(p, 1.0);
+      gl_Position = uVP * vec4(p, 1.0);
+    }
+  `;
+
+  const MAIN_FS = `#version 300 es
+    precision highp float;
+
+    in vec3 vWorldPos;
+    in vec3 vObjPos;
+    in vec3 vNorm;
+    in vec2 vUV;
+    in float vAO;
+    in vec4 vLightSpacePos;
+
+    uniform vec3 uCamPos;
+    uniform vec3 uSunDir;
+    uniform int uMatId;
+    uniform sampler2D uShadowMap;
+
+    out vec4 fragColor;
+
+    const vec2 POISSON[16] = vec2[16](
+      vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),
+      vec2(-0.09418410, -0.92938870), vec2( 0.34495938,  0.29387760),
+      vec2(-0.91588581,  0.45771432), vec2(-0.81544232, -0.87912464),
+      vec2(-0.38277543,  0.27676845), vec2( 0.97484398,  0.75648379),
+      vec2( 0.44323325, -0.97511554), vec2( 0.53742981, -0.47373420),
+      vec2(-0.26496911, -0.41893023), vec2( 0.79197514,  0.19090188),
+      vec2(-0.24188840,  0.99706507), vec2(-0.81409955,  0.91437590),
+      vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100790)
+    );
+
+    float hash12(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
+
+    float sampleShadow(vec4 lsPos, vec3 N, vec3 L) {
+      vec3 proj = lsPos.xyz / lsPos.w;
+      proj = proj * 0.5 + 0.5;
+      if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
+
+      float ndotl = max(dot(N, L), 0.0);
+      float bias = max(0.0018 * (1.0 - ndotl), 0.00055);
+
+      float angle = hash12(gl_FragCoord.xy) * 6.2831853;
+      float ca = cos(angle), sa = sin(angle);
+      mat2 rot = mat2(ca, -sa, sa, ca);
+      float radius = 2.6 / 1024.0;
+
+      float sum = 0.0;
+      for (int i = 0; i < 16; i++) {
+        vec2 off = rot * POISSON[i] * radius;
+        float d = texture(uShadowMap, proj.xy + off).r;
+        sum += (proj.z - bias <= d) ? 1.0 : 0.0;
+      }
+      return sum / 16.0;
+    }
+
+    float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+      vec3 H = normalize(V + L);
+      float ndoth = max(dot(N, H), 0.0);
+      float ndotl = max(dot(N, L), 0.0);
+      float ndotv = max(dot(N, V), 0.001);
+      float a = rough * rough;
+      float a2 = a * a;
+      float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+      float D = a2 / (3.14159265 * denom * denom + 1e-6);
+      float k = (rough + 1.0);
+      k = (k * k) / 8.0;
+      float Gv = ndotv / (ndotv * (1.0 - k) + k);
+      float Gl = ndotl / (ndotl * (1.0 - k) + k);
+      return (D * Gv * Gl) / (4.0 * ndotv * ndotl + 1e-5);
+    }
+
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51;
+      const float b = 0.03;
+      const float c = 2.43;
+      const float d = 0.59;
+      const float e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+
+    void main() {
+      vec3 N = normalize(vNorm);
+      vec3 V = normalize(uCamPos - vWorldPos);
+      vec3 L = normalize(uSunDir);
+
+      float shadow = sampleShadow(vLightSpacePos, N, L);
+      float sunVis = mix(0.16, 1.0, shadow);
+
+      vec3 sunColor = vec3(1.18, 1.05, 0.91);
+      vec3 skyColor = vec3(0.56, 0.74, 0.96);
+      vec3 sandBounce = vec3(0.86, 0.72, 0.58);
+
+      float ndotl = dot(N, L);
+      float ndotv = max(dot(N, V), 0.001);
+      float fresnel = pow(1.0 - ndotv, 5.0);
+
+      vec3 color = vec3(0.0);
+
+      if (uMatId == 0) {
+        // Skin with subsurface scattering & healthy sunlit beach sheen
+        float micro = sin(vObjPos.x * 620.0) * cos(vObjPos.y * 620.0) * sin(vObjPos.z * 620.0);
+        N = normalize(N + vec3(micro, micro * 0.7, -micro) * 0.006);
+
+        vec3 baseSkin = vec3(0.91, 0.62, 0.49);
+        vec3 warmBlush = vec3(0.89, 0.44, 0.36);
+
+        float clavBlush = exp(-pow((vObjPos.y - 0.338) / 0.042, 2.0)) * smoothstep(-0.02, 0.04, vObjPos.z);
+        float shldBlush = exp(-pow((vObjPos.y - 0.315) / 0.055, 2.0)) * smoothstep(0.11, 0.18, abs(vObjPos.x));
+        float aoBlush = (1.0 - vAO) * 0.55;
+        vec3 albedo = mix(baseSkin, warmBlush, clamp(clavBlush * 0.14 + shldBlush * 0.12 + aoBlush * 0.25, 0.0, 0.35));
+
+        vec3 wrap = vec3(0.46, 0.24, 0.12);
+        vec3 sssDiff = clamp((vec3(ndotl) + wrap) / (vec3(1.0) + wrap), 0.0, 1.0);
+        float terminator = exp(-pow((ndotl + 0.08) / 0.34, 2.0)) * mix(0.45, 1.0, shadow);
+        vec3 sssScatter = vec3(0.42, 0.12, 0.06) * terminator * 0.42;
+
+        vec3 directDiff = (sssDiff * sunVis + sssScatter) * sunColor;
+
+        float hemi = N.y * 0.5 + 0.5;
+        vec3 ambLight = mix(sandBounce * 0.52, skyColor * 0.62, hemi);
+        vec3 aoTint = mix(vec3(0.82, 0.50, 0.42), vec3(1.0), vAO);
+
+        vec3 diffuse = albedo * (directDiff * mix(0.60, 1.0, vAO) + ambLight * aoTint);
+
+        float specBroad = ggxSpec(N, V, L, 0.44);
+        float specSheen = ggxSpec(N, V, L, 0.23);
+        float F = 0.028 + (1.0 - 0.028) * fresnel;
+        vec3 spec = (specBroad * 0.45 + specSheen * 0.22) * F * sunColor * max(ndotl, 0.0) * sunVis * 2.2;
+
+        float rimMask = pow(1.0 - ndotv, 3.2) * smoothstep(-0.3, 0.7, N.y + 0.25);
+        vec3 rim = mix(vec3(0.95, 0.88, 0.84), skyColor * 1.15, 0.55) * rimMask * 0.28 * vAO;
+
+        color = diffuse + spec + rim;
+
+      } else if (uMatId == 1) {
+        // Swimwear ribbed lycra fabric with stitched seams & matte-satin response
+        bool isStrap = vUV.y > 1.5;
+        vec2 fuv = isStrap ? vec2(vUV.x * 1.5, vUV.y - 2.5) : vUV;
+
+        float ribFreq = isStrap ? 38.0 : 145.0;
+        float rib = sin(fuv.x * ribFreq) * 0.5 + 0.5;
+        float crossWeave = sin(fuv.y * 280.0) * 0.5 + 0.5;
+        float weave = mix(rib, crossWeave, 0.22);
+
+        vec3 dPdx = dFdx(vWorldPos);
+        vec3 T = normalize(dPdx - N * dot(dPdx, N) + vec3(1e-5, 0.0, 0.0));
+        vec3 B = normalize(cross(N, T));
+        float ribSlope = cos(fuv.x * ribFreq) * 0.065;
+
+        float seamMask = 0.0;
+        float stitchBump = 0.0;
+        if (!isStrap) {
+          float dEdgeU = min(fuv.x, 1.0 - fuv.x);
+          float dEdgeV = fuv.y;
+          float seamLineU = exp(-pow((dEdgeU - 0.055) / 0.008, 2.0));
+          float seamLineV = exp(-pow((dEdgeV - 0.055) / 0.008, 2.0));
+          float dashU = smoothstep(0.2, 0.8, sin(fuv.y * 240.0) * 0.5 + 0.5);
+          float dashV = smoothstep(0.2, 0.8, sin(fuv.x * 220.0) * 0.5 + 0.5);
+          seamMask = clamp(seamLineU + seamLineV, 0.0, 1.0);
+          stitchBump = seamLineU * dashU + seamLineV * dashV;
+        }
+
+        N = normalize(N + T * (ribSlope + stitchBump * 0.09) + B * (stitchBump * 0.05));
+        ndotl = dot(N, L);
+
+        vec3 fabricBase = vec3(0.68, 0.075, 0.095);
+        vec3 fabricLight = vec3(0.76, 0.115, 0.135);
+        vec3 albedo = mix(fabricBase, fabricLight, weave * 0.45);
+        albedo *= mix(1.0, 0.86, seamMask * 0.6);
+        albedo = mix(albedo, vec3(0.84, 0.18, 0.20), stitchBump * 0.35);
+
+        float diffWrap = clamp((ndotl + 0.08) / 1.08, 0.0, 1.0);
+        float hemi = N.y * 0.5 + 0.5;
+        vec3 ambLight = mix(sandBounce * 0.36, skyColor * 0.52, hemi);
+
+        vec3 diffuse = albedo * (diffWrap * sunVis * sunColor + ambLight * vAO);
+
+        float specSatin = ggxSpec(N, V, L, 0.52);
+        vec3 specColor = mix(albedo * 1.4, vec3(1.0), 0.55);
+        vec3 spec = specSatin * specColor * (0.045 + 0.12 * fresnel) * max(ndotl, 0.0) * sunVis * sunColor * 1.8;
+
+        float sheen = pow(1.0 - ndotv, 3.0) * (0.35 + 0.65 * max(ndotl, 0.0) * sunVis);
+        vec3 fabricSheen = vec3(0.95, 0.42, 0.44) * sheen * 0.16;
+
+        color = diffuse + spec + fabricSheen;
+
+      } else {
+        // Brushed champagne gold apex rings
+        vec3 goldTint = vec3(0.95, 0.76, 0.42);
+        vec3 R = reflect(-V, N);
+        float envHemi = R.y * 0.5 + 0.5;
+        vec3 envRefl = mix(sandBounce * 0.9, skyColor * 1.3, envHemi);
+        float specG = ggxSpec(N, V, L, 0.22);
+        color = goldTint * (envRefl * 0.65 + specG * sunColor * max(ndotl, 0.0) * sunVis * 2.5);
+      }
+
+      color = acesFilm(color * 1.08);
+      color = pow(color, vec3(1.0 / 2.2));
+
+      fragColor = vec4(color, 1.0);
+    }
+  `;
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      console.error(gl.getProgramInfoLog(p));
+    }
+    return p;
+  }
+
+  function createMeshVAO(mesh) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    function bindAttrib(loc, data, size) {
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+    }
+    bindAttrib(0, mesh.positions, 3);
+    bindAttrib(1, mesh.normals, 3);
+    bindAttrib(2, mesh.uvs, 2);
+    bindAttrib(3, mesh.aos, 1);
+
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW);
+
+    gl.bindVertexArray(null);
+    return { vao, count: mesh.indices.length };
+  }
+
+  // =========================================================================
+  // Build Geometry & Shadow Map FBO
+  // =========================================================================
+  const bodyMesh = buildBodyMesh();
+  const bikini = buildBikiniMeshes();
+  bakeContactAO(bodyMesh, bikini.contactPts);
+
+  const bodyGL = createMeshVAO(bodyMesh);
+  const fabricGL = createMeshVAO(bikini.fabric);
+  const goldGL = createMeshVAO(bikini.gold);
+
+  const shadowProg = createProgram(SHADOW_VS, SHADOW_FS);
+  const mainProg = createProgram(MAIN_VS, MAIN_FS);
+
+  const sLoc = {
+    uLightVP: gl.getUniformLocation(shadowProg, 'uLightVP'),
+    uTime: gl.getUniformLocation(shadowProg, 'uTime')
+  };
+  const mLoc = {
+    uVP: gl.getUniformLocation(mainProg, 'uVP'),
+    uLightVP: gl.getUniformLocation(mainProg, 'uLightVP'),
+    uTime: gl.getUniformLocation(mainProg, 'uTime'),
+    uCamPos: gl.getUniformLocation(mainProg, 'uCamPos'),
+    uSunDir: gl.getUniformLocation(mainProg, 'uSunDir'),
+    uMatId: gl.getUniformLocation(mainProg, 'uMatId'),
+    uShadowMap: gl.getUniformLocation(mainProg, 'uShadowMap')
+  };
+
+  const SHADOW_SIZE = 1024;
+  const shadowTex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+  const shadowFBO = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+  const sunDirRaw = [0.58, 0.74, 0.62];
+  const sunLen = Math.hypot(sunDirRaw[0], sunDirRaw[1], sunDirRaw[2]);
+  const sunDir = [sunDirRaw[0] / sunLen, sunDirRaw[1] / sunLen, sunDirRaw[2] / sunLen];
+
+  const lightEye = [sunDir[0] * 1.2, 0.19 + sunDir[1] * 1.2, sunDir[2] * 1.2];
+  const lightView = mat4LookAt(lightEye, [0, 0.19, 0], [0, 1, 0]);
+  const lightProj = mat4Ortho(-0.34, 0.34, -0.36, 0.36, 0.3, 2.4);
+  const lightVP = mat4Mul(lightProj, lightView);
+
+  let width = 720, height = 900;
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const ch = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    width = cw;
+    height = ch;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.CULL_FACE);
+
+  const startTime = performance.now();
+
+  function drawAllMeshes(setMat) {
+    if (setMat) gl.uniform1i(mLoc.uMatId, 0);
+    gl.bindVertexArray(bodyGL.vao);
+    gl.drawElements(gl.TRIANGLES, bodyGL.count, gl.UNSIGNED_INT, 0);
+
+    if (setMat) gl.uniform1i(mLoc.uMatId, 1);
+    gl.bindVertexArray(fabricGL.vao);
+    gl.drawElements(gl.TRIANGLES, fabricGL.count, gl.UNSIGNED_INT, 0);
+
+    if (setMat) gl.uniform1i(mLoc.uMatId, 2);
+    gl.bindVertexArray(goldGL.vao);
+    gl.drawElements(gl.TRIANGLES, goldGL.count, gl.UNSIGNED_INT, 0);
+  }
+
+  function render(now) {
+    resize();
+    const t = (now - startTime) * 0.001;
+
+    // 1. Shadow Pass
+    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+    gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(shadowProg);
+    gl.uniformMatrix4fv(sLoc.uLightVP, false, lightVP);
+    gl.uniform1f(sLoc.uTime, t);
+    gl.cullFace(gl.BACK);
+    drawAllMeshes(false);
+
+    // 2. Main Camera Pass (front three-quarter at chest height, gentle idle drift)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(BG_R, BG_G, BG_B, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const aspect = width / height;
+    const fovY = 27.5 * Math.PI / 180;
+    const dist = 1.10;
+    const yaw = 0.27 + Math.sin(t * 0.42) * 0.06;
+    const camY = 0.205 + Math.sin(t * 0.31 + 1.0) * 0.005;
+    const targetY = 0.200;
+
+    const camPos = [
+      Math.sin(yaw) * dist,
+      camY,
+      Math.cos(yaw) * dist
+    ];
+
+    const proj = mat4Perspective(fovY, aspect, 0.1, 10.0);
+    const view = mat4LookAt(camPos, [0.012, targetY, 0.01], [0, 1, 0]);
+    const vp = mat4Mul(proj, view);
+
+    gl.useProgram(mainProg);
+    gl.uniformMatrix4fv(mLoc.uVP, false, vp);
+    gl.uniformMatrix4fv(mLoc.uLightVP, false, lightVP);
+    gl.uniform1f(mLoc.uTime, t);
+    gl.uniform3fv(mLoc.uCamPos, camPos);
+    gl.uniform3fv(mLoc.uSunDir, sunDir);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.uniform1i(mLoc.uShadowMap, 0);
+
+    gl.cullFace(gl.BACK);
+    drawAllMeshes(true);
+
+    requestAnimationFrame(render);
+  }
+
+  requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>

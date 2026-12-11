@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title></title>
+<style>
+html,body,canvas{display:block;width:100%;height:100%;margin:0;overflow:hidden;background:#E8F1F8}
+</style>
+</head>
+<body>
+<canvas aria-hidden="true"></canvas>
+<script>
+"use strict";
+const canvas = document.querySelector("canvas");
+const gl = canvas.getContext("webgl2", { antialias:true, alpha:false, powerPreference:"high-performance" });
+
+if (gl) {
+const vertex = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 normal;
+layout(location=2) in vec2 uv;
+uniform mat4 projection;
+uniform float time;
+out vec3 local, world, N;
+out vec2 st;
+void main(){
+    local=position;
+    st=uv;
+    float breath=sin(time*1.42);
+    float ribs=exp(-3.0*(position.y+.19)*(position.y+.19));
+    world=position;
+    world.z+=.009*breath*ribs*smoothstep(-.16,.46,position.z);
+    world.x*=1.+.003*breath*ribs;
+    world.x+=.009*sin(time*.67)*(position.y+.42);
+    world.y+=.004*breath*ribs+.018*position.x*smoothstep(-.25,.73,position.y);
+    N=normal;
+    gl_Position=projection*vec4(world,1.);
+}`;
+const fragment = `#version 300 es
+precision highp float;
+in vec3 local,world,N;
+in vec2 st;
+uniform vec3 eye;
+uniform int material;
+out vec4 pixel;
+float sq(float x){return x*x;}
+float hash(vec2 p){
+    vec3 q=fract(vec3(p.xyx)*.1031);
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float noise(vec2 p){
+    vec2 i=floor(p),f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1)),f.x),f.y);
+}
+float thread(float coordinate,float frequency){
+    float phase=coordinate*frequency;
+    return cos(phase)*exp(-1.15*sq(fwidth(phase)));
+}
+void main(){
+    vec3 n=normalize(N);
+    vec3 v=normalize(eye-world);
+    vec3 key=normalize(vec3(-.67,.86,.59));
+    vec3 bounce=normalize(vec3(.31,-.55,.55));
+    vec3 rim=normalize(vec3(.81,.38,-.23));
+    float nk=dot(n,key), nv=max(dot(n,v),0.);
+    float sun=max(nk,0.);
+    float sky=.5+.5*n.y;
+    vec3 color;
+    float x=abs(local.x), y=local.y, z=local.z;
+    if(material==0){
+        float front=smoothstep(.05,.25,z);
+        float pit=exp(-sq((x-.623)/.091)-sq((y-.239)/.215))*front;
+        float navel=exp(-sq(local.x/.024)-sq((y+.904)/.027))*front;
+        float hood=exp(-sq(local.x/.047)-sq((y+.880)/.022))*front;
+        float collar=exp(-sq((x-.285)/.23)-sq((y-(.721-.15*x-.025*sin(x*8.)))/.053))*front;
+        float under=exp(-sq((y+.219-.045*x)/.053))*(1.-smoothstep(.14,.63,x))*front;
+        float strapX=.452-.47*(y-.423);
+        float strapShadow=exp(-sq((x-strapX-.013)/.026))*smoothstep(.4,.47,y)*(1.-smoothstep(.76,.94,y))*front;
+        float blemish=(noise(local.xy*31.+.23*z)-.5)*.010;
+        float shoulders=exp(-sq((x-.68)/.23)-sq((y-.634)/.23));
+        vec3 base=mix(vec3(.605,.340,.233),vec3(.807,.493,.355),.45+.22*shoulders+blemish);
+        base+=vec3(.024,-.013,-.010)*(shoulders+.35*collar);
+        float ao=1.-.24*pit-.41*navel-.09*hood-.085*collar-.20*under-.16*strapShadow;
+        float wrap=clamp((nk+.28)/1.28,0.,1.);
+        vec3 light=vec3(.314,.381,.469)+sky*vec3(.114,.145,.179);
+        light+=sun*vec3(.71,.579,.442)+max(dot(n,bounce),0.)*vec3(.11,.076,.063);
+        light+=max(dot(n,rim),0.)*vec3(.036,.073,.116);
+        color=base*light*ao+wrap*(1.-sun)*vec3(.102,.023,.014)*ao;
+        vec3 h=normalize(key+v);
+        float nh=max(dot(n,h),0.);
+        float sheen=(.085*pow(nh,28.)+.083*pow(nh,83.))*smoothstep(-.25,.4,nk);
+        color+=sheen*vec3(1.,.852,.697);
+        color+=pow(1.-nv,3.4)*(.04+.08*sky)*vec3(.63,.76,.87);
+    }else{
+        float knit=thread(st.x+st.y*.10,440.)*thread(st.y,720.);
+        float rib=thread(st.x-st.y*.035,168.);
+        float grain=(noise(st*vec2(160.,110.))-.5)*.020;
+        float wave=sin(st.x*32.+2.*sin(st.y*8.4))*sin(st.y*38.-3.3*st.x);
+        vec3 dye=vec3(.014,.201,.215);
+        if(material==2) dye=vec3(.023,.296,.283);
+        if(material==3) dye=vec3(.076,.420,.365);
+        if(material==4) dye=vec3(.48,.265,.090);
+        if(material==1){
+            float edge=min(st.x,1.-st.x);
+            float sand=1.-smoothstep(.012,.032,edge);
+            dye=mix(dye,vec3(.012,.128,.143),sand*.54);
+            dye*=1.+.025*wave+.063*rib+.08*knit+grain;
+        }
+        if(material==3) dye*=.68+.32*smoothstep(-.68,-.18,thread(st.y,950.));
+        vec3 light=vec3(.23,.307,.382)+sky*vec3(.10,.13,.155)+sun*vec3(.74,.687,.564);
+        light+=max(dot(n,rim),0.)*vec3(.03,.096,.146);
+        color=dye*light;
+        float highlight=max(dot(n,normalize(key+v)),0.);
+        color+=pow(highlight,material==4?86.:25.)*(material==4?.48:.047)*vec3(1.,.88,.72);
+        color+=pow(1.-nv,2.8)*(.018+.026*sky)*vec3(.55,.83,.86);
+    }
+    pixel=vec4(pow(max(color,vec3(0.)),vec3(.454545)),1.);
+}`;
+function shader(type, source){
+    const s=gl.createShader(type);
+    gl.shaderSource(s,source);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    return s;
+}
+const program=gl.createProgram();
+gl.attachShader(program,shader(gl.VERTEX_SHADER,vertex));
+gl.attachShader(program,shader(gl.FRAGMENT_SHADER,fragment));
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+
+const add=(a,b)=>a.map((v,i)=>v+b[i]);
+const sub=(a,b)=>a.map((v,i)=>v-b[i]);
+const mul=(a,s)=>a.map(v=>v*s);
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const unit=a=>mul(a,1/(Math.hypot(...a)||1));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const clamp=(x,a,b)=>Math.max(a,Math.min(x,b));
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+const gauss=x=>Math.exp(-x*x);
+const tau=2*Math.PI;
+
+// Cross sections from the upper abdomen to the neck. Each row is height,
+// half-width, depth and the anterior offset of the center of the section.
+const sections=[
+    [-1.60,.554,.265,.008],[-1.23,.493,.247,.005],[-1.02,.452,.218,.003],
+    [-.82,.438,.214,0],[-.63,.452,.222,-.010],[-.41,.508,.247,-.025],
+    [-.15,.559,.268,-.030],[.080,.590,.277,-.041],[.300,.605,.272,-.057],
+    [.490,.665,.242,-.062],[.625,.689,.210,-.066],[.700,.638,.188,-.068],
+    [.745,.579,.165,-.069],[.789,.470,.158,-.067],[.837,.322,.151,-.070],
+    [.895,.210,.147,-.072],[.970,.174,.151,-.075],[1.16,.174,.157,-.059],
+    [1.39,.191,.168,-.035],[1.58,.203,.174,-.015]
+];
+function spline(a,b,c,d,t){
+    return b+.5*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
+}
+function section(y){
+    let i=0;
+    while(i<sections.length-2 && y>sections[i+1][0]) i++;
+    const b=sections[i],c=sections[i+1];
+    const a=sections[Math.max(0,i-1)],d=sections[Math.min(sections.length-1,i+2)];
+    const span=c[0]-b[0],t=clamp((y-b[0])/span,0,1);
+    const aWeight=span/(c[0]-a[0]),dWeight=span/(d[0]-b[0]);
+    return [1,2,3].map(j => {
+        const m0=(c[j]-a[j])*aWeight,m1=(d[j]-b[j])*dWeight;
+        return b[j]+t*(m0+t*(3*(c[j]-b[j])-2*m0-m1+t*(2*(b[j]-c[j])+m0+m1)));
+    });
+}
+const profileStart=-1.65, profileStep=.003;
+const profiles=Array.from({length:1100},(_,i)=>section(profileStart+i*profileStep));
+function profile(y){
+    const f=clamp((y-profileStart)/profileStep,0,profiles.length-1.01);
+    const i=Math.floor(f),a=profiles[i],b=profiles[i+1],t=f-i;
+    return [lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];
+}
+function smoothMin(a,b,k){
+    const h=Math.max(k-Math.abs(a-b),0)/k;
+    return Math.min(a,b)-h*h*k*.25;
+}
+function armShape(x,y,z,ax,ay,az,bx,by,bz,r0,r1){
+    const dx=bx-ax,dy=by-ay,dz=bz-az;
+    const t=clamp(((x-ax)*dx+(y-ay)*dy+(z-az)*dz)/(dx*dx+dy*dy+dz*dz),0,1);
+    return Math.hypot(x-ax-t*dx,y-ay-t*dy,(z-az-t*dz)*1.10)-lerp(r0,r1,t);
+}
+function body(x,y,z,blendProfile=false,withArms=true){
+    const side=Math.sqrt(x*x+.00034)-.01844;
+    const [rx,rz,cz]=blendProfile?section(y):profile(y);
+    let displacement=0;
+    if(z>.003){
+        const bust=.270*gauss((side-.287+.100*(y-.08))/.227)*gauss((y-.057)/.260)
+                 +.035*gauss((side-.347)/.273)*gauss((y-.275)/.246);
+        const sternum=.022*gauss(side/.072)*gauss((y-.367)/.288);
+        const clavicleHeight=.665-.026*Math.sin(side*7.2)+.113*side;
+        const clavicle=.025*gauss((y-clavicleHeight)/.037)*gauss((side-.311)/.224)
+                      -.009*gauss((y-clavicleHeight-.043)/.056)*gauss((side-.287)/.230);
+        const neck=.025*gauss((side-(.056+.18*(1.04-y)))/.027)*gauss((y-.952)/.205)
+                  -.025*gauss(side/.072)*gauss((y-.744)/.045);
+        const abdomen=.024*gauss((side-.107)/.095)*gauss((y+.67)/.31)
+                     +.015*gauss((side-.26)/.139)*gauss((y+.35)/.21);
+        const navel=-.030*gauss(x/.032)*gauss((y+.904+.17*x)/.033)
+                    +.010*gauss(x/.052)*gauss((y+.872+.14*x)/.025);
+        displacement=(bust+sternum+clavicle+neck+abdomen+navel)*smooth(.003,.179,z);
+    }
+    const torso=(Math.hypot(x/rx,(z-cz-displacement)/rz)-1)*Math.min(rx,rz);
+    if(!withArms)return torso;
+    const upperX=side+.017-.023*gauss((y+.119)/.378);
+    const shoulder=armShape(upperX,y,z,.654,.561,-.078,.754,-.735,-.069,.196,.124);
+    const forearm=armShape(side,y,z,.754,-.700,-.069,.717,-1.60,.037,.131,.107);
+    return smoothMin(torso,smoothMin(shoulder,forearm,.083),lerp(.051,.120,smooth(-.075,.47,y)));
+}
+function front(x,y){
+    let low=.021, high=.70;
+    for(let i=0;i<20;i++){
+        const middle=(low+high)*.5;
+        if(body(x,y,middle,true)<0)low=middle;else high=middle;
+    }
+    return (low+high)*.5;
+}
+function bodyNormal(x,y,z){
+    const d=.003;
+    return unit([body(x+d,y,z,true)-body(x-d,y,z,true),body(x,y+d,z,true)-body(x,y-d,z,true),body(x,y,z+d,true)-body(x,y,z-d,true)]);
+}
+const meshes=[];
+function upload(vertices,indices,material){
+    const vao=gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const attr=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,attr);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.STATIC_DRAW);
+    for(let i=0;i<3;i++){
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i,i===2?2:3,gl.FLOAT,false,32,i*12);
+    }
+    const index=gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,index);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(indices),gl.STATIC_DRAW);
+    meshes.push({vao,count:indices.length,material});
+}
+function sculpt(){
+    // Polygonize a smooth signed field with a consistent six-tetrahedron
+    // split. Cache each zero crossing for shared vertices and clean normals.
+    const left=-1.028,bottom=-1.44,back=-.420;
+    const step=.018, nx=116,ny=164,nz=62;
+    const layer=nx*ny,count=layer*nz;
+    const field=new Float32Array(count);
+    for(let k=0;k<nz;k++)for(let j=0;j<ny;j++)for(let i=0;i<nx;i++){
+        field[i+j*nx+k*layer]=body(left+i*step,bottom+j*step,back+k*step);
+    }
+    const offsets=[0,1,1+nx,nx,layer,layer+1,layer+1+nx,layer+nx];
+    const tetrahedra=[[0,5,1,6],[0,1,2,6],[0,2,3,6],[0,3,7,6],[0,7,4,6],[0,4,5,6]];
+    const cache=new Map(),vertices=[],indices=[];
+    function link(a,b){
+        if(a>b)[a,b]=[b,a];
+        const id=a*count+b;
+        if(cache.has(id))return cache.get(id);
+        const t=field[a]/(field[a]-field[b]);
+        const px=left+step*lerp(a%nx,b%nx,t);
+        const py=bottom+step*lerp(Math.floor(a/nx)%ny,Math.floor(b/nx)%ny,t);
+        const pz=back+step*lerp(Math.floor(a/layer),Math.floor(b/layer),t);
+        const normal=bodyNormal(px,py,pz);
+        const index=vertices.length/8;
+        vertices.push(px,py,pz,...normal,0,0);
+        cache.set(id,index);
+        return index;
+    }
+    for(let k=0;k<nz-1;k++)for(let j=0;j<ny-1;j++)for(let i=0;i<nx-1;i++){
+        const base=i+j*nx+k*layer;
+        let inside=0;
+        for(const offset of offsets)inside+=field[base+offset]<0?1:0;
+        if(inside===0||inside===8)continue;
+        for(const tetra of tetrahedra){
+            const a=[],b=[];
+            for(const q of tetra){
+                const index=base+offsets[q];
+                (field[index]<0?a:b).push(index);
+            }
+            if(a.length===1||a.length===3){
+                const single=a.length===1?a:b,other=a.length===1?b:a;
+                indices.push(link(single[0],other[0]),link(single[0],other[1]),link(single[0],other[2]));
+            }else if(a.length===2){
+                const p=link(a[0],b[0]),q=link(a[0],b[1]),r=link(a[1],b[0]),s=link(a[1],b[1]);
+                indices.push(p,q,r,q,s,r);
+            }
+        }
+    }
+    upload(vertices,indices,0);
+}
+
+function tube(path,sideRadius,depthRadius,material,orientation=null,sides=12){
+    const vertices=[],indices=[];
+    for(let i=0;i<path.length;i++){
+        const p=path[i], tangent=unit(sub(path[Math.min(i+1,path.length-1)],path[Math.max(i-1,0)]));
+        const face=orientation?orientation(p):[0,0,1];
+        const u=unit(cross(tangent,face)),v=unit(cross(u,tangent));
+        for(let j=0;j<=sides;j++){
+            const angle=tau*j/sides,a=Math.cos(angle),b=Math.sin(angle);
+            const point=add(p,add(mul(u,a*sideRadius),mul(v,b*depthRadius)));
+            const normal=unit(add(mul(u,a/sideRadius),mul(v,b/depthRadius)));
+            vertices.push(...point,...normal,j/sides,i/(path.length-1));
+            if(i&&j){
+                const end=i*(sides+1)+j;
+                indices.push(end-sides-2,end-sides-1,end,end-sides-2,end,end-1);
+            }
+        }
+    }
+    upload(vertices,indices,material);
+}
+function sampleCurve(points,steps){
+    return Array.from({length:steps+1},(_,i)=>{
+        const f=i/steps*(points.length-1), index=Math.min(points.length-2,Math.floor(f)), t=f-index;
+        const a=points[Math.max(0,index-1)],b=points[index],c=points[index+1],d=points[Math.min(points.length-1,index+2)];
+        return b.map((val,axis)=>spline(a[axis],val,c[axis],d[axis],t));
+    });
+}
+function surfacePoint(sign,u,v){
+    const t=v;
+    const xIn=.049+.417*t-.105*Math.sin(Math.PI*t);
+    const xOut=.548-.082*t+.035*Math.sin(Math.PI*t);
+    const x=lerp(xIn,xOut,u)*sign;
+    const bottom=-.153-.064*Math.sin(Math.PI*u)+.029*u;
+    const y=lerp(bottom,.431,t)+.014*Math.sin(Math.PI*u)*t;
+    const softInset=Math.pow(Math.sin(Math.PI*u)*Math.sin(Math.PI*v),.8);
+    const tuck=.003*Math.sin(u*52.+v*2.2)*Math.exp(-v*12.0)*Math.sin(Math.PI*u);
+    return [x,y,front(x,y)+.013+.016*softInset+tuck];
+}
+function cup(sign){
+    const vertices=[],indices=[],rows=46,cols=49;
+    for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
+        const u=i/cols,v=j/rows;
+        let p=surfacePoint(sign,u,v);
+        if(j===rows)p=surfacePoint(sign,u,.99995);
+        const du=sub(surfacePoint(sign,Math.min(1,u+.001),Math.min(v,.9999)),surfacePoint(sign,Math.max(0,u-.001),Math.min(v,.9999)));
+        const dv=sub(surfacePoint(sign,u,Math.min(1,v+.001)),surfacePoint(sign,u,Math.max(0,v-.001)));
+        const n=mul(unit(cross(du,dv)),sign);
+        vertices.push(...p,...n,u,v);
+        if(i&&j){
+            const end=j*(cols+1)+i;
+            indices.push(end-cols-2,end-cols-1,end,end-cols-2,end,end-1);
+        }
+    }
+    upload(vertices,indices,1);
+    for(const u of [0,1]){
+        const border=Array.from({length:74},(_,i)=>surfacePoint(sign,u,i/73*.995));
+        tube(border,.0068,.0048,2);
+        const seam=Array.from({length:74},(_,i)=>{
+            const p=surfacePoint(sign,u===0?.016:.984,.012+i/73*.963);
+            p[2]+=.0019;
+            return p;
+        });
+        tube(seam,.0019,.0014,3,null,7);
+    }
+    const hem=Array.from({length:91},(_,i)=>surfacePoint(sign,i/90,0));
+    tube(hem,.010,.0072,2);
+    const stitching=Array.from({length:91},(_,i)=>{
+        const p=surfacePoint(sign,i/90,.025);
+        p[2]+=.0021;
+        return p;
+    });
+    tube(stitching,.0023,.0017,3,null,7);
+}
+function band(){
+    const left=surfacePoint(-1,1,0),right=surfacePoint(1,1,0);
+    const [rx,rz,cz]=section(right[1]);
+    const start=Math.atan2(right[0]/rx,(right[2]-cz)/rz);
+    const points=[];
+    for(let j=0;j<=132;j++){
+        const t=j/132,theta=lerp(start,tau-start,t);
+        const s=Math.sin(theta),c=Math.cos(theta);
+        const y=right[1]-.061*(.5-.5*Math.cos(tau*t));
+        const [width,depth,center]=section(y);
+        let lo=.01,hi=1.40;
+        for(let i=0;i<20;i++){
+            const m=(lo+hi)*.5;
+            if(body(width*s*m,y,center+depth*c*m,true,false)<0)lo=m;else hi=m;
+        }
+        const r=(lo+hi)*.5;
+        const wrap=[(width*r+.008)*s,y,center+(depth*r+.010)*c];
+        const end=t<.5?right:left;
+        points.push(end.map((v,axis)=>lerp(v,wrap[axis],smooth(0,.13,Math.min(t,1-t)))));
+    }
+    tube(points,.011,.007,2,p=>unit([p[0],0,(p[2]+.03)*1.7]));
+}
+function halter(sign){
+    const projected=sampleCurve([[.465,.417],[.428,.481],[.369,.585],[.294,.696],[.227,.786],[.179,.892],[.154,.969]],71);
+    const path=projected.map(([x,y])=>[sign*x,y,front(sign*x,y)+.011]);
+    const last=path[path.length-1];
+    const [width,depth,center]=section(last[1]);
+    const start=Math.atan2(last[0]*sign/width,(last[2]-center)/depth);
+    for(let i=1;i<=56;i++){
+        const t=i/56,theta=lerp(start,Math.PI,t);
+        const y=last[1]+.029*Math.sin(Math.PI*t)+.010*t;
+        const [rx,rz,cz]=section(y);
+        const s=Math.sin(theta),c=Math.cos(theta);
+        let lo=.40,hi=1.45;
+        for(let j=0;j<20;j++){
+            const r=(lo+hi)*.5;
+            if(body(sign*rx*r*s,y,cz+rz*r*c,true,false)<0)lo=r;else hi=r;
+        }
+        const r=(lo+hi)*.5;
+        const wrap=[sign*(rx*r+.005)*s,y,cz+(rz*r+.009)*c];
+        path.push(wrap.map((v,axis)=>lerp(last[axis],v,smooth(0,.09,t))));
+    }
+    tube(path,.015,.008,2,p=>{
+        const t=smooth(.899,1,p[1]);
+        return unit([p[0]*t*6,0,lerp(1,(p[2]+.070)*6,t)]);
+    },14);
+}
+function oval(center,width,height,cord,material){
+    const points=Array.from({length:65},(_,i)=>{
+        const a=tau*i/64;
+        return [center[0]+width*Math.cos(a),center[1]+height*Math.sin(a),center[2]+.015*Math.cos(a)];
+    });
+    tube(points,cord,cord,material);
+}
+function ties(){
+    const left=surfacePoint(-1,0,0),right=surfacePoint(1,0,0);
+    const center=front(0,-.161)+.015;
+    const cord=sampleCurve([left,[-.029,-.160,center],[0,-.165,center],[.029,-.160,center],right],45);
+    tube(cord,.007,.006,2);
+    oval([0,-.163,center+.005],.018,.014,.0046,4);
+    for(const sign of [-1,1]){
+        const backCord=sampleCurve([[0,.980,-.242],[.054*sign,1.031,-.245],[.100*sign,1.024,-.238],[.065*sign,.984,-.253],[0,.980,-.255],[.056*sign,.919,-.258],[.078*sign,.857,-.222]],64);
+        tube(backCord,.008,.008,2);
+        const waistCord=sampleCurve([[0,-.176,-.326],[.091*sign,-.118,-.333],[.157*sign,-.151,-.326],[.082*sign,-.197,-.349],[0,-.176,-.347],[.064*sign,-.258,-.338],[.117*sign,-.327,-.308]],64);
+        tube(waistCord,.008,.008,2);
+    }
+}
+sculpt();
+band();
+cup(-1);
+cup(1);
+halter(-1);
+halter(1);
+ties();
+
+function perspective(fov,aspect,near,far){
+    const f=1/Math.tan(fov*.5);
+    return [f/aspect,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0];
+}
+function lookAt(eye,target){
+    const z=unit(sub(eye,target)),x=unit(cross([0,1,0],z)),y=cross(z,x);
+    return [x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+}
+function multiply(a,b){
+    const m=new Float32Array(16);
+    for(let col=0;col<4;col++)for(let row=0;row<4;row++){
+        for(let i=0;i<4;i++)m[col*4+row]+=a[i*4+row]*b[col*4+i];
+    }
+    return m;
+}
+const matrixUniform=gl.getUniformLocation(program,"projection");
+const eyeUniform=gl.getUniformLocation(program,"eye");
+const timeUniform=gl.getUniformLocation(program,"time");
+const materialUniform=gl.getUniformLocation(program,"material");
+gl.clearColor(232/255,241/255,248/255,1);
+gl.enable(gl.DEPTH_TEST);
+const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+const started=performance.now();
+function draw(now){
+    const scale=Math.min(devicePixelRatio||1,2);
+    const w=Math.max(1,Math.round(canvas.clientWidth*scale));
+    const h=Math.max(1,Math.round(canvas.clientHeight*scale));
+    if(canvas.width!==w||canvas.height!==h){
+        canvas.width=w;
+        canvas.height=h;
+        gl.viewport(0,0,w,h);
+    }
+    const t=reducedMotion.matches?0:(now-started)*.001;
+    const aspect=w/h;
+    const target=[0,.036,.015];
+    const eye=[.942+.035*Math.sin(t*.40),.062+.009*Math.sin(t*.48),4.80];
+    const fov=2*Math.atan(.235);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    gl.uniformMatrix4fv(matrixUniform,false,multiply(perspective(fov,aspect,.1,20),lookAt(eye,target)));
+    gl.uniform3fv(eyeUniform,eye);
+    gl.uniform1f(timeUniform,t);
+    for(const mesh of meshes){
+        gl.bindVertexArray(mesh.vao);
+        gl.uniform1i(materialUniform,mesh.material);
+        gl.drawElements(gl.TRIANGLES,mesh.count,gl.UNSIGNED_INT,0);
+    }
+    requestAnimationFrame(draw);
+}
+draw(started);
+}
+</script>
+</body>
+</html>

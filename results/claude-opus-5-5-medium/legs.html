@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Legs &amp; Stockings</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#F5F5F7;}
+canvas{display:block;width:100%;height:100%;background:#F5F5F7;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function(){
+"use strict";
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', {antialias:true, alpha:false, premultipliedAlpha:false, preserveDrawingBuffer:false});
+if(!gl) return;
+
+/* ---------------- small vector helpers ---------------- */
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const scl=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];};
+const smooth=(e0,e1,x)=>{let t=Math.min(1,Math.max(0,(x-e0)/(e1-e0)));return t*t*(3-2*t);};
+const lerp=(a,b,t)=>a+(b-a)*t;
+
+function catmull(p0,p1,p2,p3,t){
+  const t2=t*t,t3=t2*t;
+  return 0.5*((2*p1)+(-p0+p2)*t+(2*p0-5*p1+4*p2-p3)*t2+(-p0+3*p1-3*p2+p3)*t3);
+}
+function interp1(H,A,h){
+  const n=H.length;
+  if(h<=H[0]) return A[0];
+  if(h>=H[n-1]) return A[n-1];
+  let k=0; while(k<n-2 && h>H[k+1]) k++;
+  const t=(h-H[k])/(H[k+1]-H[k]);
+  return catmull(A[Math.max(k-1,0)],A[k],A[k+1],A[Math.min(k+2,n-1)],t);
+}
+function interp3(H,P,h){
+  return [0,1,2].map(i=>interp1(H,P.map(p=>p[i]),h));
+}
+
+/* ---------------- geometry storage ---------------- */
+const STRIDE=13; // pos3 nrm3 tan3 dat4
+const verts=[]; const inds=[];
+
+function addGrid(rows, cols, P, R, D){
+  // P: positions (rows*cols*3), R: outward references (rows*cols*3), D: data (rows*cols*4); columns wrap
+  const base=verts.length/STRIDE;
+  const g=(r,c)=>{const i=(r*cols+c)*3;return [P[i],P[i+1],P[i+2]];};
+  for(let r=0;r<rows;r++){
+    const rp=Math.min(r+1,rows-1), rm=Math.max(r-1,0);
+    for(let c=0;c<cols;c++){
+      const cp=(c+1)%cols, cm=(c+cols-1)%cols;
+      const du=sub(g(rp,c),g(rm,c)), dv=sub(g(r,cp),g(r,cm));
+      let n=norm(cross(dv,du));
+      const i=(r*cols+c);
+      const ref=[R[i*3],R[i*3+1],R[i*3+2]];
+      if(dot(n,ref)<0) n=scl(n,-1);
+      const t=norm(du);
+      verts.push(P[i*3],P[i*3+1],P[i*3+2], n[0],n[1],n[2], t[0],t[1],t[2], D[i*4],D[i*4+1],D[i*4+2],D[i*4+3]);
+    }
+  }
+  for(let r=0;r<rows-1;r++){
+    for(let c=0;c<cols;c++){
+      const a=base+r*cols+c, b=base+r*cols+(c+1)%cols, cc=a+cols, d=b+cols;
+      inds.push(a,cc,b, b,cc,d);
+    }
+  }
+}
+
+/* ---------------- legs ---------------- */
+// anatomical radius profile (h = height along leg, metres)
+const PH=[-0.06,0.02,0.08,0.13,0.20,0.27,0.33,0.40,0.45,0.49,0.53,0.60,0.68,0.76,0.84,0.92,1.02];
+const PRX=[0.036,0.033,0.0295,0.0275,0.032,0.040,0.0450,0.0415,0.0405,0.0435,0.0460,0.0515,0.0590,0.0655,0.0705,0.0740,0.0760];
+const PRZ=[0.046,0.037,0.0290,0.0280,0.034,0.045,0.0490,0.0435,0.0415,0.0435,0.0470,0.0535,0.0595,0.0635,0.0660,0.0680,0.0700];
+const PI=Math.PI;
+// bumps: theta (0 front, +pi/2 lateral/outward, -pi/2 medial), h, sigmaTheta, sigmaH, amplitude
+const BUMPS=[
+  [0,0.495,0.55,0.022,0.0070],    // patella
+  [0,0.447,0.28,0.018,0.0025],    // patellar tendon
+  [0.78,0.455,0.30,0.020,-0.0030],// lateral hollow
+  [-0.78,0.455,0.30,0.020,-0.0025],// medial hollow
+  [0,0.532,0.60,0.015,-0.0015],   // suprapatellar dip
+  [-1.40,0.500,0.60,0.030,0.0040],// medial knee pad
+  [-0.85,0.555,0.50,0.030,0.0055],// vastus medialis
+  [1.25,0.630,0.70,0.080,0.0035], // vastus lateralis
+  [0.10,0.700,0.70,0.100,0.0020], // rectus femoris
+  [PI,0.465,0.50,0.025,-0.0040],  // popliteal hollow
+  [2.50,0.470,0.25,0.030,0.0020], // hamstring tendon lat
+  [-2.50,0.470,0.25,0.030,0.0020],// hamstring tendon med
+  [-2.35,0.315,0.60,0.050,0.0070],// gastrocnemius medial
+  [2.40,0.345,0.50,0.045,0.0045], // gastrocnemius lateral
+  [PI,0.320,0.80,0.060,0.0030],   // calf back
+  [0.20,0.240,0.70,0.080,-0.0020],// flat shin
+  [-0.35,0.250,0.25,0.100,0.0015],// tibia crest
+  [PI,0.130,0.30,0.040,0.0035],   // achilles
+  [2.40,0.120,0.30,0.035,-0.0030],
+  [-2.40,0.120,0.30,0.035,-0.0030],
+  [-1.55,0.085,0.40,0.015,0.0050],// medial malleolus
+  [1.60,0.070,0.40,0.015,0.0050], // lateral malleolus
+  [-1.60,0.820,0.80,0.120,0.0050],// inner thigh
+  [1.60,0.900,0.80,0.080,0.0040], // outer hip
+];
+const TOPH=0.722; // stocking top (anatomical h)
+function angDiff(a,b){let d=a-b;while(d>PI)d-=2*PI;while(d<-PI)d+=2*PI;return d;}
+function legRadius(h,th){
+  const rx=interp1(PH,PRX,h), rz=interp1(PH,PRZ,h);
+  const c=Math.cos(th), s=Math.sin(th);
+  let r=1/Math.sqrt((c/rz)*(c/rz)+(s/rx)*(s/rx));
+  for(const b of BUMPS){
+    const dt=angDiff(th,b[0])/b[2], dh=(h-b[1])/b[3];
+    const e=dt*dt+dh*dh; if(e<12) r+=b[4]*Math.exp(-e);
+  }
+  // stocking: slight overall compression, welt grip, soft flesh above the band
+  if(h<TOPH) r-=0.0005;
+  r-=0.0016*smooth(TOPH-0.040,TOPH-0.012,h)*(1-smooth(TOPH-0.0015,TOPH+0.0015,h));
+  const bh=(h-(TOPH+0.007))/0.0065; r+=0.0013*Math.exp(-bh*bh);
+  return r;
+}
+function buildLeg(side, H, C){
+  const NR=400, NS=144, h0=-0.06, h1=0.94;
+  const P=new Float32Array(NR*NS*3), R=new Float32Array(NR*NS*3), D=new Float32Array(NR*NS*4);
+  for(let i=0;i<NR;i++){
+    const h=h0+(h1-h0)*i/(NR-1);
+    const c=interp3(H,C,h);
+    const T=norm(sub(interp3(H,C,h+0.004),interp3(H,C,h-0.004)));
+    const Z=norm(cross([1,0,0],T));
+    const X=scl(norm(cross(T,Z)),side);
+    for(let j=0;j<NS;j++){
+      const th=-PI+2*PI*j/NS;
+      const r=legRadius(h,th);
+      const off=add(scl(Z,r*Math.cos(th)),scl(X,r*Math.sin(th)));
+      const k=i*NS+j;
+      P[k*3]=c[0]+off[0];P[k*3+1]=c[1]+off[1];P[k*3+2]=c[2]+off[2];
+      R[k*3]=off[0];R[k*3+1]=off[1];R[k*3+2]=off[2];
+      D[k*4]=0;D[k*4+1]=h;D[k*4+2]=side;D[k*4+3]=0;
+    }
+  }
+  addGrid(NR,NS,P,R,D);
+}
+const KH=[-0.06,0.08,0.28,0.48,0.69,0.90,1.02];
+// weight-bearing leg (straighter, under the body)
+buildLeg(1,KH,[
+  [0.026,-0.060,-0.012],[0.030,0.075,-0.012],[0.044,0.275,-0.008],
+  [0.062,0.475,0.000],[0.080,0.685,0.007],[0.097,0.897,-0.004],[0.100,1.012,-0.010]]);
+// relaxed leg (knee softly bent forward and inward, hip dropped)
+buildLeg(-1,KH,[
+  [-0.100,-0.030,0.030],[-0.098,0.100,0.030],[-0.076,0.296,0.052],
+  [-0.050,0.474,0.070],[-0.064,0.676,0.042],[-0.086,0.878,0.002],[-0.092,0.993,-0.008]]);
+
+/* ---------------- pelvis / torso (hidden mostly under skirt) ---------------- */
+(function(){
+  const TY=[0.805,0.815,0.83,0.85,0.90,0.95,1.00,1.08];
+  const TX=[0.020,0.060,0.110,0.150,0.170,0.162,0.132,0.118];
+  const TZ=[0.020,0.050,0.080,0.100,0.112,0.105,0.090,0.084];
+  const NR=48, NS=96;
+  const P=new Float32Array(NR*NS*3), R=new Float32Array(NR*NS*3), D=new Float32Array(NR*NS*4);
+  for(let i=0;i<NR;i++){
+    const y=lerp(0.805,1.08,i/(NR-1));
+    const rx=interp1(TY,TX,y), rz=interp1(TY,TZ,y);
+    for(let j=0;j<NS;j++){
+      const a=2*PI*j/NS, k=i*NS+j;
+      const x=0.004+rx*Math.sin(a), z=-0.012+rz*Math.cos(a);
+      P[k*3]=x;P[k*3+1]=y;P[k*3+2]=z;
+      R[k*3]=Math.sin(a)/rx;R[k*3+1]=(i<3?-1:0);R[k*3+2]=Math.cos(a)/rz;
+      D[k*4]=0;D[k*4+1]=5;D[k*4+2]=0;D[k*4+3]=0;
+    }
+  }
+  addGrid(NR,NS,P,R,D);
+})();
+
+/* ---------------- pleated skirt (with cloth thickness) ---------------- */
+const HEM=0.786, SKTOP=1.078, BAND=1.036;
+(function(){
+  const NP=32, SEG=20, NS=NP*SEG, M=72, THICK=0.0035;
+  const rows=2*M;
+  const P=new Float32Array(rows*NS*3), R=new Float32Array(rows*NS*3), D=new Float32Array(rows*NS*4);
+  function prof(s){ // knife pleat: long ramp out, sharp fold back under
+    if(s<0.8){const u=s/0.8; return u*u*(3-2*u)*0.15+u*0.85;}
+    const u=(s-0.8)/0.2; return 1-u*u*(3-2*u);
+  }
+  for(let k=0;k<M;k++){
+    const v=k/(M-1);
+    for(let j=0;j<NS;j++){
+      const ph=2*PI*j/NS;
+      const hemY=HEM+0.004*Math.sin(2*ph+0.6)+0.0018*Math.sin(5*ph+1.3)+0.006*(1-Math.cos(ph))*0.5;
+      const y=lerp(SKTOP,hemY,v);
+      const u=Math.max(0,Math.min(1,(BAND-y)/(BAND-hemY)));
+      const e=1-Math.pow(1-u,1.6);
+      const rx=0.152+(0.218-0.152)*e, rz=0.108+(0.166-0.108)*e, cz=-0.012-0.008*e;
+      const s=(j%SEG)/SEG;
+      const p=prof(s);
+      const amp=y>BAND?0:(0.0025+0.0105*smooth(0,1,u))*smooth(BAND,BAND-0.012,y);
+      const nx=Math.sin(ph)/rx, nz=Math.cos(ph)/rz, nl=Math.hypot(nx,nz);
+      const n2=[nx/nl,0,nz/nl];
+      const bx=rx*Math.sin(ph)+n2[0]*amp*p, bz=cz+rz*Math.cos(ph)+n2[2]*amp*p;
+      for(const inner of [0,1]){
+        const row=inner?(rows-1-k):k;
+        const idx=row*NS+j;
+        const t=inner?THICK:0;
+        P[idx*3]=bx-n2[0]*t;P[idx*3+1]=y+(inner&&k===M-1?0.0012:0);P[idx*3+2]=bz-n2[2]*t;
+        let ref=inner?[-n2[0],0,-n2[2]]:n2;
+        if(k===M-1) ref=[0,-1,0];
+        R[idx*3]=ref[0];R[idx*3+1]=ref[1];R[idx*3+2]=ref[2];
+        D[idx*4]=1;D[idx*4+1]=y>BAND?1:p;D[idx*4+2]=inner;D[idx*4+3]=ph;
+      }
+    }
+  }
+  addGrid(rows,NS,P,R,D);
+})();
+
+/* ---------------- GL setup ---------------- */
+const VS=`#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec3 aTan; in vec4 aDat;
+uniform mat4 uVP; uniform float uTime, uShift, uBreath, uSway;
+out vec3 vPos; out vec3 vN; out vec3 vT; out vec4 vDat; out float vY0;
+void main(){
+  vec3 p=aPos;
+  p.x+=uShift*smoothstep(0.0,0.95,p.y);
+  if(aDat.x>0.5){
+    float hw=smoothstep(0.99,0.78,aPos.y);
+    float ph=aDat.w;
+    vec3 rd=vec3(sin(ph),0.0,cos(ph));
+    p+=rd*hw*(0.0011*sin(uTime*1.3+ph*3.0)+0.0007*sin(uTime*0.9-ph*5.0));
+    p.x+=uSway*0.0035*hw;
+    p.y+=hw*0.0008*sin(uTime*1.1+ph*2.0);
+  }
+  p.xz*=1.0+uBreath*0.004*smoothstep(0.98,1.06,aPos.y);
+  vPos=p; vN=aNrm; vT=aTan; vDat=aDat; vY0=aPos.y;
+  gl_Position=uVP*vec4(p,1.0);
+}`;
+const FS=`#version 300 es
+precision highp float;
+in vec3 vPos; in vec3 vN; in vec3 vT; in vec4 vDat; in float vY0;
+uniform vec3 uEye; uniform float uHem, uTopH;
+out vec4 outColor;
+const vec3 L1=normalize(vec3(-0.55,0.62,0.75));
+const vec3 L2=normalize(vec3(0.75,0.10,0.55));
+const vec3 L3=normalize(vec3(0.80,0.35,-0.55));
+const vec3 L4=normalize(vec3(-0.85,0.25,-0.45));
+const vec3 C1=vec3(1.00,0.95,0.90)*2.0;
+const vec3 C2=vec3(0.72,0.80,1.00)*0.55;
+const vec3 C3=vec3(1.00,0.97,0.94)*1.5;
+const vec3 C4=vec3(0.85,0.90,1.00)*0.8;
+vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
+vec3 wrapD(float nl,vec3 w){return clamp((vec3(nl)+w)/(1.0+w),0.0,1.0);}
+float stripe(float x,float period,float width,float off){
+  float f=abs(fract(x/period+off)-0.5)*period;
+  float aa=fwidth(x)*0.75+1e-5;
+  return 1.0-smoothstep(width-aa,width+aa,f);
+}
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+vec3 ambient(vec3 N){
+  return mix(vec3(0.46,0.42,0.40),vec3(0.62,0.65,0.72),N.y*0.5+0.5);
+}
+float rimT(vec3 N,vec3 L,float nv){return pow(1.0-nv,3.0)*smoothstep(-0.25,0.7,dot(N,L));}
+void main(){
+  vec3 N=normalize(vN);
+  vec3 V=normalize(uEye-vPos);
+  float nvr=dot(N,V);
+  if(vDat.x>0.5 && nvr<0.0 && vDat.z>0.5){N=-N;nvr=-nvr;}
+  float nv=clamp(nvr,0.02,1.0);
+  vec3 col;
+  float y=vY0;
+  if(vDat.x<0.5){
+    /* ---------- skin + sheer stocking ---------- */
+    float h=vDat.y, side=vDat.z;
+    float occ=smoothstep(uHem-0.045,uHem+0.05,y);
+    float ao=1.0-0.82*occ;
+    float sh=1.0-0.80*smoothstep(uHem-0.050,uHem+0.002,y);
+    if(side!=0.0){
+      float medial=max(0.0,-N.x*side);
+      ao*=1.0-0.38*medial*smoothstep(0.42,0.86,y);
+      float back=max(0.0,-N.z);
+      ao*=1.0-0.18*back*exp(-pow((h-0.465)/0.03,2.0));
+    }
+    vec3 alb=vec3(0.82,0.565,0.46);
+    vec3 w=vec3(0.45,0.24,0.17);
+    float nl1=dot(N,L1), nl2=dot(N,L2);
+    vec3 diff=C1*wrapD(nl1,w)*sh + C2*wrapD(nl2,w*0.6) + ambient(N)*ao*0.38;
+    vec3 H1=normalize(L1+V);
+    float fres=0.04+0.96*pow(1.0-nv,5.0);
+    float spec=pow(max(dot(N,H1),0.0),36.0)*0.10*fres*4.0*sh;
+    vec3 rim=(C3*rimT(N,L3,nv)+C4*rimT(N,L4,nv))*mix(0.35,1.0,1.0-occ);
+    vec3 skin=alb*diff*mix(1.0,ao,0.35)+vec3(1.0,0.9,0.85)*spec+alb*rim*0.85;
+
+    float fw=fwidth(h)*0.8+1e-5;
+    float sm=1.0-smoothstep(uTopH-fw,uTopH+fw,h);
+    if(sm>0.0){
+      float welt=smoothstep(uTopH-0.040-fw,uTopH-0.040+fw,h);
+      float base=mix(0.80,0.62,smoothstep(0.12,0.62,h));
+      float ribF=fwidth(h)/0.0024;
+      float rib=(0.5+0.5*sin(h*6.2831853/0.0024))*(1.0-smoothstep(0.25,0.7,ribF));
+      base=mix(base,0.93+0.04*rib,welt);
+      float knit=(hash(floor(vPos.xy*vec2(2600.0,2600.0)))-0.5)*0.04*(1.0-smoothstep(0.3,1.0,fwidth(vPos.y)*2600.0));
+      base=clamp(base+knit,0.0,0.98);
+      float alpha=1.0-pow(1.0-base,1.0/nv);
+      vec3 T=normalize(vT);
+      float sheen=0.0;
+      vec3 Ls[3]=vec3[3](L1,L2,L3); float Is[3]=float[3](1.0,0.35,0.6);
+      for(int i=0;i<3;i++){
+        vec3 Hh=normalize(Ls[i]+V);
+        float th=dot(T,Hh); float st=sqrt(max(0.0,1.0-th*th));
+        float wrapL=clamp(dot(N,Ls[i])*0.6+0.4,0.0,1.0);
+        sheen+=Is[i]*wrapL*(pow(st,90.0)*0.30+pow(st,9.0)*0.05)*(i==0?sh:1.0);
+      }
+      sheen*=mix(1.0,1.35,welt)*(0.85+0.3*rib*welt);
+      vec3 nylonAlb=vec3(0.008,0.008,0.010);
+      vec3 nylon=nylonAlb*(C1*max(nl1,0.0)*sh+C2*max(nl2,0.0)+ambient(N)*ao)
+                +vec3(0.62,0.65,0.72)*sheen*mix(0.6,1.0,ao)
+                +vec3(0.55,0.58,0.65)*(C3.x*rimT(N,L3,nv)+0.5*rimT(N,L4,nv))*0.10;
+      // welt upper edge: tiny rolled lip catching light
+      float lip=exp(-pow((h-(uTopH-0.0018))/0.0012,2.0))*(1.0-smoothstep(0.5,1.0,fwidth(h)/0.0012));
+      nylon+=vec3(0.10,0.10,0.11)*lip*max(nl1,0.2)*sh;
+      vec3 st=mix(skin*vec3(0.92,0.86,0.84),nylon,alpha)+vec3(0.55,0.58,0.65)*sheen*0.25*(1.0-alpha);
+      col=mix(skin,st,sm);
+    } else col=skin;
+  } else {
+    /* ---------- pleated skirt ---------- */
+    float pr=vDat.y, inner=vDat.z, ph=vDat.w;
+    float u=ph*0.205;
+    vec3 c=vec3(0.016,0.019,0.036);
+    float band=max(stripe(u,0.064,0.013,0.0),stripe(y,0.064,0.013,0.0));
+    c=mix(c,vec3(0.036,0.043,0.075),band*0.85);
+    float cross2=stripe(u,0.064,0.013,0.0)*stripe(y,0.064,0.013,0.0);
+    c=mix(c,vec3(0.050,0.058,0.095),cross2*0.6);
+    float thin=max(stripe(u,0.064,0.0010,0.5),stripe(y,0.064,0.0010,0.5));
+    c=mix(c,vec3(0.22,0.22,0.24),thin*0.5);
+    float thin2=max(stripe(u,0.032,0.0007,0.25),stripe(y,0.032,0.0007,0.25));
+    c=mix(c,vec3(0.12,0.03,0.04),thin2*0.35);
+    if(y>${BAND.toFixed(3)}){
+      c=vec3(0.018,0.021,0.038);
+      float seam=exp(-pow((y-${(BAND+0.002).toFixed(3)})/0.0009,2.0));
+      c*=1.0-0.4*seam;
+    }
+    float aoP=mix(0.45,1.0,smoothstep(0.0,0.45,pr));
+    float aoTop=1.0-0.25*smoothstep(1.05,1.08,y);
+    float ao=aoP;
+    if(inner>0.5){ c*=0.75; ao*=0.18+0.35*(1.0-smoothstep(uHem,uHem+0.07,y)); }
+    float nl1=dot(N,L1), nl2=dot(N,L2);
+    vec3 w=vec3(0.25);
+    vec3 diff=C1*wrapD(nl1,w)*mix(0.35,1.0,aoP)+C2*wrapD(nl2,w)+ambient(N)*0.45;
+    vec3 H1=normalize(L1+V);
+    float spec=pow(max(dot(N,H1),0.0),24.0)*0.05*aoP;
+    vec3 rim=(C3*rimT(N,L3,nv)+C4*rimT(N,L4,nv))*0.25;
+    col=c*diff*ao*aoTop+vec3(spec)+c*rim*2.0*ao+vec3(0.02,0.022,0.03)*rimT(N,L3,nv)*ao;
+  }
+  col=aces(col*0.82);
+  col=pow(col,vec3(1.0/2.2));
+  outColor=vec4(col,1.0);
+}`;
+
+function compile(type,src){
+  const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){ console.warn(gl.getShaderInfoLog(s)); }
+  return s;
+}
+const prog=gl.createProgram();
+gl.attachShader(prog,compile(gl.VERTEX_SHADER,VS));
+gl.attachShader(prog,compile(gl.FRAGMENT_SHADER,FS));
+gl.bindAttribLocation(prog,0,'aPos');gl.bindAttribLocation(prog,1,'aNrm');
+gl.bindAttribLocation(prog,2,'aTan');gl.bindAttribLocation(prog,3,'aDat');
+gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog,gl.LINK_STATUS)){ console.warn(gl.getProgramInfoLog(prog)); return; }
+gl.useProgram(prog);
+
+const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+const vb=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vb);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
+const F=4;
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,STRIDE*F,0);
+gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,STRIDE*F,3*F);
+gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,3,gl.FLOAT,false,STRIDE*F,6*F);
+gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.FLOAT,false,STRIDE*F,9*F);
+const ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(inds),gl.STATIC_DRAW);
+const NIDX=inds.length;
+verts.length=0; inds.length=0;
+
+const U={};
+['uVP','uTime','uShift','uBreath','uSway','uEye','uHem','uTopH'].forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+gl.uniform1f(U.uHem,HEM); gl.uniform1f(U.uTopH,TOPH);
+
+/* ---------------- camera math (column-major) ---------------- */
+function perspective(fy,asp,n,f){
+  const t=1/Math.tan(fy/2), nf=1/(n-f);
+  return [t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0];
+}
+function lookAt(e,c,up){
+  const z=norm(sub(e,c)), x=norm(cross(up,z)), y=cross(z,x);
+  return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1];
+}
+function mul(a,b){
+  const o=new Array(16);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++){
+    let s=0; for(let k=0;k<4;k++) s+=a[k*4+r]*b[c*4+k]; o[c*4+r]=s;
+  }
+  return o;
+}
+
+gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+gl.clearColor(245/255,245/255,247/255,1);
+
+function resize(){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=Math.max(1,Math.round(canvas.clientWidth*dpr)), h=Math.max(1,Math.round(canvas.clientHeight*dpr));
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+}
+const t0=performance.now();
+function frame(now){
+  resize();
+  const t=(now-t0)/1000;
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const asp=canvas.width/canvas.height;
+  let tanH=Math.tan(26.6*PI/360);
+  if(asp<2/3) tanH*=(2/3)/asp;
+  const fy=2*Math.atan(tanH);
+  const az=(19+2.2*Math.sin(t*0.21))*PI/180;
+  const dist=2.05+0.015*Math.sin(t*0.17);
+  const tgt=[0.002,0.548+0.004*Math.sin(t*0.13),0];
+  const ey=0.625+0.008*Math.sin(t*0.19+1.0);
+  const hd=Math.sqrt(Math.max(dist*dist-(ey-tgt[1])*(ey-tgt[1]),0.01));
+  const eye=[tgt[0]+hd*Math.sin(az),ey,tgt[2]+hd*Math.cos(az)];
+  const VP=mul(perspective(fy,asp,0.5,6),lookAt(eye,tgt,[0,1,0]));
+  gl.uniformMatrix4fv(U.uVP,false,new Float32Array(VP));
+  gl.uniform3fv(U.uEye,eye);
+  gl.uniform1f(U.uTime,t);
+  const sway=Math.sin(t*2*PI/9);
+  gl.uniform1f(U.uShift,0.0045*sway);
+  gl.uniform1f(U.uSway,Math.sin(t*2*PI/9-0.8));
+  gl.uniform1f(U.uBreath,Math.sin(t*2*PI/4.6));
+  gl.drawElements(gl.TRIANGLES,NIDX,gl.UNSIGNED_INT,0);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

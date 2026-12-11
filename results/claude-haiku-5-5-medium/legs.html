@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WeebArtBench Challenge 01: Legs and Stockings</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#F5F5F7;}
+canvas{display:block;width:100vw;height:100vh;background:#F5F5F7;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(function () {
+"use strict";
+
+var BG = [245 / 255, 245 / 255, 247 / 255];
+var canvas = document.getElementById("c");
+var gl = canvas.getContext("webgl", { antialias: true, alpha: false, depth: true })
+      || canvas.getContext("experimental-webgl", { antialias: true, alpha: false });
+if (!gl) { return; }
+
+/* ---------- framing constants (vertical extent fixed: ankles at bottom, waist at top) ---------- */
+var CY = 0.53;          // eye and target height (knee-to-thigh level)
+var HALF_H = 0.55;      // visible half-height: y from -0.02 (ankle line) to 1.08 (waist)
+var FOVY = 36 * Math.PI / 180;
+var DIST = HALF_H / Math.tan(FOVY / 2);
+
+/* ---------- small vector / matrix helpers (column-major) ---------- */
+function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function norm(a) { var l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
+
+function mul(a, b) {
+  var o = new Float32Array(16);
+  for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+    var s = 0;
+    for (var k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+    o[c * 4 + r] = s;
+  }
+  return o;
+}
+function persp(fovy, asp, n, f) {
+  var t = 1 / Math.tan(fovy / 2), nf = 1 / (n - f);
+  return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) * nf, -1, 0, 0, 2 * f * n * nf, 0]);
+}
+function lookAt(e, c, u) {
+  var z = norm(sub(e, c));
+  var x = norm(cross(u, z));
+  var y = cross(z, x);
+  return new Float32Array([
+    x[0], y[0], z[0], 0,
+    x[1], y[1], z[1], 0,
+    x[2], y[2], z[2], 0,
+    -dot(x, e), -dot(y, e), -dot(z, e), 1
+  ]);
+}
+function T(x, y, z) { return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]); }
+function RZ(a) { var c = Math.cos(a), s = Math.sin(a); return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); }
+function SY(k) { return new Float32Array([1, 0, 0, 0, 0, k, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); }
+
+/* ---------- math utilities ---------- */
+function smooth(a, b, x) {
+  var t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+function gauss(x, m, s) { var d = (x - m) / s; return Math.exp(-d * d); }
+function cr(p0, p1, p2, p3, t) {
+  return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+}
+// keys: [h, rx, rz] sorted by h; Catmull-Rom interpolation
+function lerpKeys(K, h) {
+  var n = K.length, i = 0;
+  while (i < n - 2 && h > K[i + 1][0]) i++;
+  var a = K[i], b = K[i + 1];
+  var p0 = K[Math.max(0, i - 1)], p3 = K[Math.min(n - 1, i + 2)];
+  var t = Math.min(1, Math.max(0, (h - a[0]) / (b[0] - a[0])));
+  return [cr(p0[1], a[1], b[1], p3[1], t), cr(p0[2], a[2], b[2], p3[2], t)];
+}
+
+/* ---------- anatomy profiles ---------- */
+// Leg cross-section radii along height h (metres; ankle ~0, waist ~1.05)
+var SKIN_KEYS = [
+  [-0.04, 0.016, 0.016], [0.0, 0.030, 0.028], [0.04, 0.034, 0.032], [0.12, 0.042, 0.040],
+  [0.24, 0.054, 0.050], [0.36, 0.060, 0.058], [0.44, 0.052, 0.050], [0.52, 0.050, 0.050],
+  [0.62, 0.066, 0.068], [0.74, 0.080, 0.082], [0.86, 0.094, 0.096], [0.98, 0.104, 0.108]
+];
+var SKIRT_KEYS = [
+  [0.87, 0.205, 0.168], [0.95, 0.192, 0.158], [1.05, 0.175, 0.145], [1.20, 0.165, 0.138]
+];
+var PLEATS = 26;
+
+// Leg centre offset: legs splay outward toward the hip; bent knee pushes the shin back
+function legCenter(s, bent, h) {
+  var cx = s * (0.035 + 0.04 * smooth(0, 0.95, h));
+  var cz = 0.010 * gauss(h, 0.505, 0.05);            // patella bulge forward
+  if (bent) cz += -0.035 * smooth(0.5, 0.18, h);      // lower leg recedes below the knee
+  return [cx, cz];
+}
+
+function skinProf(s, bent) {
+  return function (h) {
+    var r = lerpKeys(SKIN_KEYS, h);
+    var comp = 0.0032 * gauss(h, 0.80, 0.028);        // soft-tissue compression under welt
+    var c = legCenter(s, bent, h);
+    var pat = 0.006 * gauss(h, 0.505, 0.05);
+    return { cx: c[0], cz: c[1], rx: r[0] - comp, rz: r[1] - comp + pat, welt: 0 };
+  };
+}
+function stockProf(s, bent) {
+  return function (h) {
+    var r = lerpKeys(SKIN_KEYS, h);
+    var w = gauss(h, 0.80, 0.024);                    // denser welt band
+    var c = legCenter(s, bent, h);
+    var pat = 0.006 * gauss(h, 0.505, 0.05);
+    var thick = 0.0035 + 0.0055 * w;
+    return { cx: c[0], cz: c[1], rx: r[0] + thick, rz: r[1] + thick + pat, welt: w };
+  };
+}
+function skirtProf(h, th) {
+  var r = lerpKeys(SKIRT_KEYS, h);
+  var x = th * PLEATS / (2 * Math.PI);
+  var f = Math.abs(2 * (x - Math.floor(x)) - 1);       // triangle wave: sharp pleat folds
+  var amp = 0.028 * (1 - 0.5 * smooth(0.87, 1.1, h));
+  var m = 1 + amp * (2 * f - 1) + 0.006 * Math.sin(h * 45 + th * 2);
+  return { cx: 0, cz: 0, rx: r[0] * m, rz: r[1] * m, welt: 0 };
+}
+
+/* ---------- lofted tube generator ---------- */
+function buildTube(hA, hB, nH, nU, prof) {
+  var rows = nH + 1, cols = nU + 1, N = rows * cols;
+  var P = new Array(N), C = new Array(N), W = new Float32Array(N), HH = new Float32Array(N);
+  var i, j, k;
+  for (i = 0; i < rows; i++) {
+    var h = hA + (hB - hA) * i / nH;
+    for (j = 0; j < cols; j++) {
+      var th = 2 * Math.PI * j / nU;
+      var p = prof(h, th);
+      k = i * cols + j;
+      P[k] = [p.cx + p.rx * Math.cos(th), h, p.cz + p.rz * Math.sin(th)];
+      C[k] = [p.cx, h, p.cz];
+      W[k] = p.welt || 0;
+      HH[k] = h;
+    }
+  }
+  var pos = new Float32Array(N * 3), nrm = new Float32Array(N * 3), attr = new Float32Array(N * 4);
+  for (i = 0; i < rows; i++) {
+    var iu = Math.min(rows - 1, i + 1), il = Math.max(0, i - 1);
+    for (j = 0; j < cols; j++) {
+      var jn = (j + 1) % nU, jp = (j - 1 + nU) % nU;
+      k = i * cols + j;
+      var dH = sub(P[iu * cols + j], P[il * cols + j]);
+      var dT = sub(P[i * cols + jn], P[i * cols + jp]);
+      var n = cross(dH, dT);
+      var rad = sub(P[k], C[k]);
+      if (dot(n, rad) < 0) n = [-n[0], -n[1], -n[2]];
+      n = norm(n);
+      pos[k * 3] = P[k][0]; pos[k * 3 + 1] = P[k][1]; pos[k * 3 + 2] = P[k][2];
+      nrm[k * 3] = n[0]; nrm[k * 3 + 1] = n[1]; nrm[k * 3 + 2] = n[2];
+      attr[k * 4] = 1; attr[k * 4 + 1] = HH[k]; attr[k * 4 + 2] = W[k]; attr[k * 4 + 3] = 0;
+    }
+  }
+  var idx = new Uint16Array(nH * nU * 6), q = 0;
+  for (i = 0; i < nH; i++) for (j = 0; j < nU; j++) {
+    var a = i * cols + j, b = a + 1, c = a + cols, d = c + 1;
+    idx[q++] = a; idx[q++] = c; idx[q++] = b;
+    idx[q++] = b; idx[q++] = c; idx[q++] = d;
+  }
+  return { pos: pos, nrm: nrm, attr: attr, idx: idx };
+}
+
+// Ambient occlusion: inner thighs, ankle, and the band under the skirt hem
+function legAO(mesh, s) {
+  var n = mesh.attr.length / 4;
+  for (var k = 0; k < n; k++) {
+    var h = mesh.attr[k * 4 + 1];
+    var nx = mesh.nrm[k * 3];
+    var inner = Math.max(0, -s * nx);
+    var ao = 1 - 0.38 * inner * smooth(0.35, 0.8, h);
+    ao *= 0.55 + 0.45 * smooth(-0.04, 0.12, h);
+    ao *= 1 - 0.32 * smooth(0.80, 0.87, h);
+    mesh.attr[k * 4] = ao;
+  }
+}
+function skirtAO(mesh) {
+  var n = mesh.attr.length / 4;
+  for (var k = 0; k < n; k++) {
+    var h = mesh.attr[k * 4 + 1];
+    mesh.attr[k * 4] = 0.8 + 0.2 * smooth(0.87, 0.97, h);
+  }
+}
+
+/* ---------- shaders ---------- */
+var VS = [
+  "attribute vec3 aPos;",
+  "attribute vec3 aNrm;",
+  "attribute vec4 aAttr;",
+  "uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj;",
+  "varying vec3 vPos; varying vec3 vNrm; varying vec4 vAttr;",
+  "void main(){",
+  "  vec4 w = uModel * vec4(aPos, 1.0);",
+  "  vPos = w.xyz;",
+  "  vNrm = mat3(uModel) * aNrm;",
+  "  vAttr = aAttr;",
+  "  gl_Position = uProj * uView * w;",
+  "}"
+].join("\n");
+
+var FS = [
+  "precision highp float;",
+  "varying vec3 vPos; varying vec3 vNrm; varying vec4 vAttr;",
+  "uniform vec3 uCam; uniform vec3 uBase; uniform int uMode;",
+  "uniform vec3 uKey; uniform vec3 uFill; uniform vec3 uRim;",
+  "float sat(float x){ return clamp(x, 0.0, 1.0); }",
+  "void main(){",
+  "  vec3 N = normalize(vNrm);",
+  "  vec3 V = normalize(uCam - vPos);",
+  "  if (dot(N, V) < 0.0) N = -N;",
+  "  vec3 L = normalize(uKey);",
+  "  vec3 F = normalize(uFill);",
+  "  vec3 R = normalize(uRim);",
+  "  float ndv = sat(dot(N, V));",
+  "  float ndl = dot(N, L);",
+  "  float ndh = sat(dot(N, normalize(L + V)));",
+  "  float ao = vAttr.x;",
+  "  vec3 col;",
+  "  float alpha = 1.0;",
+  "  if (uMode == 0) {",
+  "    // skin: wrap diffuse + subsurface tint + soft specular",
+  "    float dif = sat((ndl + 0.45) / 1.45);",
+  "    float sss = smoothstep(-0.4, 0.0, ndl) * (1.0 - smoothstep(0.1, 0.5, ndl));",
+  "    float fillL = sat(dot(N, F)) * 0.35 + 0.08;",
+  "    float rimL = pow(1.0 - ndv, 3.0) * sat(dot(N, R));",
+  "    float spec = pow(ndh, 28.0) * 0.10;",
+  "    vec3 light = vec3(1.0, 0.96, 0.93) * dif + vec3(0.82, 0.88, 1.0) * fillL * 0.55",
+  "               + vec3(1.0, 0.45, 0.35) * sss * 0.25 + vec3(0.14, 0.12, 0.14);",
+  "    col = uBase * light * ao + vec3(1.0, 0.96, 0.94) * (spec + rimL * 0.28) * ao;",
+  "  } else if (uMode == 1) {",
+  "    // semi-sheer stocking: darker and more opaque toward silhouette, soft sheen, denser welt",
+  "    float dif = sat((ndl + 0.3) / 1.3);",
+  "    float fillL = sat(dot(N, F)) * 0.3 + 0.1;",
+  "    float rimL = pow(1.0 - ndv, 2.0) * sat(dot(N, R));",
+  "    float spec = pow(ndh, 48.0) * 0.6;",
+  "    vec3 light = vec3(0.9) * dif + vec3(0.8, 0.85, 1.0) * fillL * 0.4 + vec3(0.12);",
+  "    col = uBase * light + vec3(0.85, 0.87, 0.95) * (spec + rimL * 0.25) * (0.3 + 0.7 * ndv);",
+  "    alpha = mix(0.32, 0.92, pow(1.0 - ndv, 1.5));",
+  "    alpha = mix(alpha, 0.95, vAttr.z * 0.8);",
+  "  } else {",
+  "    // pleated cloth skirt",
+  "    float dif = sat((ndl + 0.5) / 1.5);",
+  "    float fillL = sat(dot(N, F)) * 0.3 + 0.12;",
+  "    float rimL = pow(1.0 - ndv, 2.5) * sat(dot(N, R));",
+  "    float sheen = pow(1.0 - ndv, 2.0);",
+  "    vec3 light = vec3(1.0) * dif + vec3(0.82, 0.86, 1.0) * fillL + vec3(0.16);",
+  "    col = uBase * light * ao + vec3(0.8, 0.82, 0.9) * (rimL * 0.35 + sheen * 0.08);",
+  "  }",
+  "  gl_FragColor = vec4(col, alpha);",
+  "}"
+].join("\n");
+
+function compile(type, src) {
+  var s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+var prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+var locPos = gl.getAttribLocation(prog, "aPos");
+var locNrm = gl.getAttribLocation(prog, "aNrm");
+var locAttr = gl.getAttribLocation(prog, "aAttr");
+var uModel = gl.getUniformLocation(prog, "uModel");
+var uView = gl.getUniformLocation(prog, "uView");
+var uProj = gl.getUniformLocation(prog, "uProj");
+var uCam = gl.getUniformLocation(prog, "uCam");
+var uBase = gl.getUniformLocation(prog, "uBase");
+var uMode = gl.getUniformLocation(prog, "uMode");
+var uKey = gl.getUniformLocation(prog, "uKey");
+var uFill = gl.getUniformLocation(prog, "uFill");
+var uRim = gl.getUniformLocation(prog, "uRim");
+
+/* ---------- build meshes ---------- */
+function upload(m) {
+  var b = {};
+  b.pos = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b.pos); gl.bufferData(gl.ARRAY_BUFFER, m.pos, gl.STATIC_DRAW);
+  b.nrm = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b.nrm); gl.bufferData(gl.ARRAY_BUFFER, m.nrm, gl.STATIC_DRAW);
+  b.attr = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b.attr); gl.bufferData(gl.ARRAY_BUFFER, m.attr, gl.STATIC_DRAW);
+  b.idx = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.idx, gl.STATIC_DRAW);
+  b.count = m.idx.length;
+  return b;
+}
+
+var skinLm = buildTube(-0.04, 0.98, 110, 40, skinProf(-1, false));
+legAO(skinLm, -1);
+var skinRm = buildTube(-0.04, 0.98, 110, 40, skinProf(1, true));
+legAO(skinRm, 1);
+var stockLm = buildTube(-0.04, 0.84, 110, 40, stockProf(-1, false));
+var stockRm = buildTube(-0.04, 0.84, 110, 40, stockProf(1, true));
+var skirtM = buildTube(0.87, 1.20, 60, 52, skirtProf);
+skirtAO(skirtM);
+
+var GPU = {
+  skinL: upload(skinLm), skinR: upload(skinRm),
+  stockL: upload(stockLm), stockR: upload(stockRm),
+  skirt: upload(skirtM)
+};
+
+/* ---------- draw ---------- */
+var SKIN_BASE = [0.96, 0.78, 0.68];
+var STOCK_BASE = [0.035, 0.035, 0.045];
+var SKIRT_BASE = [0.17, 0.16, 0.20];
+var KEY = [-0.55, 0.70, 0.60];
+var FILL = [0.80, 0.15, 0.50];
+var RIM = [0.25, 0.35, -0.90];
+
+function bindAttrs(b) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.pos);
+  gl.vertexAttribPointer(locPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.nrm);
+  gl.vertexAttribPointer(locNrm, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, b.attr);
+  gl.vertexAttribPointer(locAttr, 4, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.idx);
+}
+function drawMesh(b, mode, base, model) {
+  bindAttrs(b);
+  gl.uniformMatrix4fv(uModel, false, model);
+  gl.uniform3fv(uBase, base);
+  gl.uniform1i(uMode, mode);
+  gl.drawElements(gl.TRIANGLES, b.count, gl.UNSIGNED_SHORT, 0);
+}
+
+gl.enableVertexAttribArray(locPos);
+gl.enableVertexAttribArray(locNrm);
+gl.enableVertexAttribArray(locAttr);
+gl.uniform3fv(uKey, KEY);
+gl.uniform3fv(uFill, FILL);
+gl.uniform3fv(uRim, RIM);
+gl.enable(gl.DEPTH_TEST);
+gl.depthFunc(gl.LEQUAL);
+
+function resize() {
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  var w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  var h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+
+function frame(now) {
+  var t = now / 1000;
+  resize();
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(BG[0], BG[1], BG[2], 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  // gentle orbit around the vertical axis: keeps ankle-to-waist framing exact
+  var yaw = 0.06 * Math.sin(t * 0.21);
+  var eye = [Math.sin(yaw) * DIST, CY, Math.cos(yaw) * DIST];
+  var view = lookAt(eye, [0, CY, 0], [0, 1, 0]);
+  var proj = persp(FOVY, canvas.width / canvas.height, 0.05, 10);
+  gl.uniformMatrix4fv(uView, false, view);
+  gl.uniformMatrix4fv(uProj, false, proj);
+  gl.uniform3fv(uCam, eye);
+
+  // weight shift and hip sway, pivoting around the pelvis height
+  var dx = 0.005 * Math.sin(t * 0.42);
+  var tilt = 0.006 * Math.sin(t * 0.42 + 0.7);
+  var G = mul(T(dx, 0, 0), mul(T(0, 0.5, 0), mul(RZ(tilt), T(0, -0.5, 0))));
+  // breathing: skirt swells very slightly about its waistband
+  var sy = 1 + 0.004 * Math.sin(t * 1.3);
+  var S = mul(G, mul(T(0, 0.9, 0), mul(SY(sy), T(0, -0.9, 0))));
+
+  // opaque pass: skin then skirt
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  drawMesh(GPU.skinL, 0, SKIN_BASE, G);
+  drawMesh(GPU.skinR, 0, SKIN_BASE, G);
+  drawMesh(GPU.skirt, 2, SKIRT_BASE, S);
+
+  // translucent pass: sheer stockings, no depth writes
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
+  drawMesh(GPU.stockL, 1, STOCK_BASE, G);
+  drawMesh(GPU.stockR, 1, STOCK_BASE, G);
+  gl.depthMask(true);
+  gl.disable(gl.BLEND);
+
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+})();
+</script>
+</body>
+</html>

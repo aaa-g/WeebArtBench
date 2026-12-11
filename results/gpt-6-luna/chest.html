@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title></title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#E8F1F8}canvas{display:block;width:100%;height:100%;background:#E8F1F8}
+</style>
+</head>
+<body><canvas id="scene" aria-label="Stylized 3D beach portrait"></canvas>
+<script>
+(()=>{'use strict';
+const canvas=document.getElementById('scene'),gl=canvas.getContext('webgl',{alpha:false,antialias:true,depth:true,preserveDrawingBuffer:false});
+if(!gl){return}
+const bg=[232/255,241/255,248/255];
+const vs=`attribute vec3 p;attribute vec3 n;uniform mat4 mvp;uniform mat4 model;varying vec3 vN;varying vec3 vP;void main(){vec4 w=model*vec4(p,1.);vP=w.xyz;vN=mat3(model)*n;gl_Position=mvp*vec4(p,1.);}`;
+const fs=`precision mediump float;varying vec3 vN;varying vec3 vP;uniform vec3 base;uniform float rough;uniform float skin;void main(){vec3 N=normalize(vN);vec3 L=normalize(vec3(-.45,.72,1.));vec3 V=normalize(vec3(0.,0.,4.)-vP);float d=max(dot(N,L),0.);float wrap=max((dot(N,L)+.35)/1.35,0.);float sss=skin*pow(max(dot(-L,V),0.),2.)*.13;vec3 H=normalize(L+V);float spec=pow(max(dot(N,H),0.),mix(72.,18.,rough))*(1.-rough)*.26;float fres=pow(1.-max(dot(N,V),0.),3.);vec3 col=base*(.61+.45*wrap)+base*sss+vec3(1.)*spec+base*fres*.035;gl_FragColor=vec4(col,1.);}`;
+function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
+let prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);gl.useProgram(prog);
+const A={p:gl.getAttribLocation(prog,'p'),n:gl.getAttribLocation(prog,'n')},U={mvp:gl.getUniformLocation(prog,'mvp'),model:gl.getUniformLocation(prog,'model'),base:gl.getUniformLocation(prog,'base'),rough:gl.getUniformLocation(prog,'rough'),skin:gl.getUniformLocation(prog,'skin')};
+function matMul(a,b){let o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o}
+function ident(){return new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1])}
+function model(pos=[0,0,0],scale=[1,1,1],rotZ=0){let c=Math.cos(rotZ),s=Math.sin(rotZ);return new Float32Array([c*scale[0],s*scale[0],0,0,-s*scale[1],c*scale[1],0,0,0,0,scale[2],0,pos[0],pos[1],pos[2],1])}
+function perspective(fov,aspect,near,far){let f=1/Math.tan(fov/2),nf=1/(near-far);return new Float32Array([f/aspect,0,0,0,0,f,0,0,0,0,(far+near)*nf,-1,0,0,2*far*near*nf,0])}
+function lookAt(eye,target){let z=norm([eye[0]-target[0],eye[1]-target[1],eye[2]-target[2]]),x=norm(cross([0,1,0],z)),y=cross(z,x);return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1])}
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}function cross(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}function norm(a){let l=Math.hypot(...a)||1;return a.map(v=>v/l)}
+function mesh(verts,inds){let va=new Float32Array(verts),ix=new Uint16Array(inds),b=gl.createBuffer(),e=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,va,gl.STATIC_DRAW);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,e);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ix,gl.STATIC_DRAW);return{b,e,count:ix.length}}
+function parametric(nu,nv,fn){let v=[],ix=[];for(let j=0;j<=nv;j++)for(let i=0;i<=nu;i++){let q=fn(i/nu,j/nv),nn=norm(q[1]);v.push(...q[0],...nn)}for(let j=0;j<nv;j++)for(let i=0;i<nu;i++){let a=j*(nu+1)+i,b=a+nu+1;ix.push(a,b,a+1,b,b+1,a+1)}return mesh(v,ix)}
+function ellipsoid(){return parametric(40,28,(u,v)=>{let th=u*Math.PI*2,ph=v*Math.PI;return[[Math.sin(ph)*Math.cos(th),Math.cos(ph),Math.sin(ph)*Math.sin(th)],[Math.sin(ph)*Math.cos(th),Math.cos(ph),Math.sin(ph)*Math.sin(th)]]})}
+const sphere=ellipsoid();
+function torso(){return parametric(64,48,(u,v)=>{let a=u*Math.PI*2,y=-1.38+v*2.65;let t=(y+1.38)/2.65;let w=(.57+.17*Math.sin(t*Math.PI))*(.88+.12*t);let d=.32+.08*Math.sin(t*Math.PI);let x=Math.cos(a)*w,z=Math.sin(a)*d;let bump=Math.exp(-Math.pow((Math.abs(x)-.39)/.28,2)-Math.pow((y-.05)/.42,2));z+=bump*.14*Math.max(0,Math.sin(a));return[[x,y,z],[Math.cos(a)/w,0,Math.sin(a)/d]]})}
+const body=torso();
+function cup(cx){return parametric(40,22,(u,v)=>{let a=u*Math.PI*2,r=v, x=cx+Math.cos(a)*(.32*r), y=-.1+Math.sin(a)*(.39*r);let z=.36+.18*(1-r*r)+.06*Math.sin(a)*r;return[[x,y,z],[Math.cos(a)*r/.32,Math.sin(a)*r/.39,(1-r)*1.3+.35]]})}
+const cups=[cup(-.37),cup(.37)];
+function tube(points,radius){let vv=[],ii=[],segments=10;for(let k=0;k<points.length;k++){let p=points[k],prev=points[Math.max(0,k-1)],next=points[Math.min(points.length-1,k+1)],t=norm([next[0]-prev[0],next[1]-prev[1],next[2]-prev[2]]),b=norm(cross(t,[0,0,1]));if(Math.hypot(...b)<.1)b=[1,0,0];let c=cross(t,b);for(let s=0;s<=segments;s++){let a=s/segments*Math.PI*2,off=[(b[0]*Math.cos(a)+c[0]*Math.sin(a))*radius,(b[1]*Math.cos(a)+c[1]*Math.sin(a))*radius,(b[2]*Math.cos(a)+c[2]*Math.sin(a))*radius];vv.push(p[0]+off[0],p[1]+off[1],p[2]+off[2],...norm(off))}}for(let k=0;k<points.length-1;k++)for(let s=0;s<segments;s++){let a=k*(segments+1)+s,b=a+segments+1;ii.push(a,b,a+1,b,b+1,a+1)}return mesh(vv,ii)}
+function curve(fn,count=28){let p=[];for(let i=0;i<=count;i++)p.push(fn(i/count));return p}
+const strap1=tube(curve(t=>[-.37+(t-.5)*.035,.28+1.23*t,.47+.10*Math.sin(Math.PI*t)]),.026),strap2=tube(curve(t=>[.37+(t-.5)*.035,.28+1.23*t,.47+.10*Math.sin(Math.PI*t)]),.026);
+const band1=tube(curve(t=>[-.7+1.4*t,-.43-.09*Math.sin(Math.PI*t),.43]),.021);
+const clav1=tube(curve(t=>[-.5+.47*t,.92-.1*t,.30+.06*Math.sin(Math.PI*t)]),.022),clav2=tube(curve(t=>[.03+.47*t,.82+.1*t,.30+.06*Math.sin(Math.PI*t)]),.022);
+const neck=sphere,shoulder=sphere;
+const skin=[.84,.52,.40], bikini=[.035,.38,.43],seam=[.08,.23,.25];
+function draw(m,M,base,rough=.58,sk=0){let vp=matMul(P,V),mvp=matMul(vp,M);gl.uniformMatrix4fv(U.model,false,M);gl.uniformMatrix4fv(U.mvp,false,mvp);gl.uniform3fv(U.base,base);gl.uniform1f(U.rough,rough);gl.uniform1f(U.skin,sk);gl.bindBuffer(gl.ARRAY_BUFFER,m.b);gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,24,0);gl.enableVertexAttribArray(A.p);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,24,12);gl.enableVertexAttribArray(A.n);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,m.e);gl.drawElements(gl.TRIANGLES,m.count,gl.UNSIGNED_SHORT,0)}
+let P,V;
+function render(ms){let time=ms*.001;let dpr=Math.min(devicePixelRatio||1,2),w=Math.round(canvas.clientWidth*dpr),h=Math.round(canvas.clientHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h)}gl.clearColor(...bg,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);gl.cullFace(gl.BACK);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);let breath=Math.sin(time*.9)*.008,shift=Math.sin(time*.42)*.012;P=perspective(22*Math.PI/180,w/h,.1,30);V=lookAt([shift,.12,7.1],[0,.02,0]);
+draw(body,model([shift,breath,0],[1,1,1]),skin,.32,.8);
+draw(neck,model([shift,.99,0],[.25,.47,.24]),skin,.34,.7);
+draw(shoulder,model([-.58,.83,0],[.30,.22,.25],-.2),skin,.34,.7);draw(shoulder,model([.58,.83,0],[.30,.22,.25],.2),skin,.34,.7);
+draw(clav1,ident(),[.73,.41,.32],.4,.5);draw(clav2,ident(),[.73,.41,.32],.4,.5);
+draw(cups[0],ident(),bikini,.82,0);draw(cups[1],ident(),bikini,.82,0);draw(strap1,ident(),bikini,.8,0);draw(strap2,ident(),bikini,.8,0);draw(band1,ident(),bikini,.8,0);
+requestAnimationFrame(render)}
+gl.enable(gl.DEPTH_TEST);requestAnimationFrame(render);
+})();
+</script></body></html>

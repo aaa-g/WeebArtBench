@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anime Portrait</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #FAF7F2; }
+  svg { display: block; width: 100vw; height: 100vh; background: #FAF7F2; }
+</style>
+</head>
+<body>
+<svg id="art" viewBox="0 0 720 900" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+(function () {
+  'use strict';
+  // ---------- palette ----------
+  const C = {
+    bg: '#FAF7F2',
+    skin: '#FDE7DC', skinShade: '#F3C2B4', skinDeep: '#E4A396', skinLine: '#7A4440',
+    hairBack: '#2A2652', hairDeep: '#1C1940', hairBase: '#46418A', hairShade: '#2E2A60',
+    hairHi: '#9EA4E8', hairSpec: '#E4E7FF', hairLine: '#1A1736',
+    shirt: '#FBF9F6', shirtShade: '#DCD5E2', jacket: '#3F6F78', jacketShade: '#2B4F57', jacketHi: '#5E8F97',
+    ribbon: '#C8424F', ribbonShade: '#93303C', clothLine: '#22303A',
+    gold: '#E8C46A', goldLine: '#8A6420'
+  };
+
+  // ---------- geometry ----------
+  const FACE = 'M 228 320 C 226 420 258 500 308 552 C 330 574 346 590 360 592 C 374 590 390 574 412 552 C 462 500 494 420 492 320 C 492 220 228 220 228 320 Z';
+  const BACKHAIR = 'M 360 132 C 228 132 150 220 150 345 C 150 470 156 570 118 690 L 150 672 L 136 750 L 182 706 L 190 776 L 236 712 L 300 650 L 420 650 L 484 712 L 530 776 L 538 706 L 584 750 L 570 672 L 602 690 C 564 570 570 470 570 345 C 570 220 492 132 360 132 Z';
+  const BODY = 'M 58 900 C 66 806 118 748 222 722 C 268 710 298 694 318 668 L 402 668 C 422 694 452 710 498 722 C 602 748 654 806 662 900 Z';
+  const NECK = 'M 322 560 C 324 600 322 650 314 688 C 340 712 380 712 406 688 C 398 650 396 600 398 560 Z';
+  const JACKET_L = 'M 58 900 C 66 806 118 748 222 722 C 262 712 290 698 308 680 C 300 720 312 760 330 800 L 322 900 Z';
+  const JACKET_R = 'M 662 900 C 654 806 602 748 498 722 C 458 712 430 698 412 680 C 420 720 408 760 390 800 L 398 900 Z';
+  const LOCK_L = 'M 252 300 C 236 360 226 420 224 500 C 222 580 214 660 196 730 C 186 770 176 800 160 836 C 196 806 222 760 238 700 L 248 742 C 262 680 270 600 270 520 C 270 440 266 380 272 320 Z';
+  const LOCK_L2 = 'M 222 330 C 196 430 186 540 178 640 C 172 700 160 740 140 790 C 176 760 200 710 210 650 C 220 560 232 460 246 340 Z';
+  const LOCK_R = 'M 500 340 C 520 420 530 500 526 590 C 522 680 536 760 566 830 C 540 812 520 780 508 740 L 504 790 C 488 720 486 640 490 560 C 494 480 486 420 478 360 Z';
+  const LOCK_R2 = 'M 520 330 C 548 430 556 540 562 640 C 566 700 580 750 600 795 C 570 770 550 720 542 660 C 530 560 516 460 500 350 Z';
+
+  // Bangs: zig-zag locks generated with outward-bulging cubic sides
+  const BP = [[500,330],[484,394],[466,336],[450,400],[430,326],[414,376],[396,338],[382,410],[366,330],[350,370],[334,330],[318,404],[300,336],[284,378],[268,330],[250,436],[222,330]];
+  let BANGS = 'M ' + BP[0].join(' ');
+  for (let i = 1; i < BP.length; i++) {
+    const A = BP[i - 1], B = BP[i];
+    const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
+    const nx = dy / L, ny = -dx / L, k = 6;
+    const c1 = [A[0] + dx * 0.33 + nx * k - 2, A[1] + dy * 0.33 + ny * k];
+    const c2 = [A[0] + dx * 0.7 + nx * k * 0.7 - 2, A[1] + dy * 0.7 + ny * k * 0.7];
+    BANGS += ` C ${c1[0].toFixed(1)} ${c1[1].toFixed(1)} ${c2[0].toFixed(1)} ${c2[1].toFixed(1)} ${B[0]} ${B[1]}`;
+  }
+  BANGS += ' C 208 212 280 146 362 145 C 450 144 516 212 500 330 Z';
+
+  // strand lines in the bangs
+  let strands = '', separators = '';
+  for (let i = 1; i < BP.length - 1; i++) {
+    const [x, y] = BP[i];
+    const isTip = i % 2 === 1;
+    const sx = 362 + (x - 362) * 0.3, sy = 178;
+    if (isTip) {
+      strands += `<path d="M ${sx} ${sy} Q ${x + (x - 362) * 0.12} ${(sy + y) / 2} ${x} ${y - 26}" />`;
+    } else {
+      separators += `<path d="M ${x} ${y} Q ${x + (x - 362) * 0.05 - 3} ${y - 50} ${362 + (x - 362) * 0.55} ${232}" />`;
+    }
+  }
+
+  // angel ring highlight
+  let ring = '', ringSpec = '';
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let x = 246; x <= 486; x += 13 + rnd() * 6) {
+    const y = 226 + Math.pow((x - 362) / 130, 2) * 46;
+    const w = 7 + rnd() * 8, h = 26 + rnd() * 24;
+    ring += `<path d="M ${x.toFixed(1)} ${(y - h / 2).toFixed(1)} Q ${(x + w / 2).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${(y + h / 2).toFixed(1)} Q ${(x - w / 2).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${(y - h / 2).toFixed(1)} Z"/>`;
+    if (x < 400 && rnd() > 0.35) {
+      ringSpec += `<path d="M ${x.toFixed(1)} ${(y - h / 3).toFixed(1)} Q ${(x + w / 5).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${(y + h / 4).toFixed(1)} Q ${(x - w / 5).toFixed(1)} ${y.toFixed(1)} ${x.toFixed(1)} ${(y - h / 3).toFixed(1)} Z"/>`;
+    }
+  }
+
+  // ---------- eye ----------
+  const SCL = 'M -40 -8 C -25 -32 20 -36 44 -18 C 47 4 38 30 2 35 C -24 34 -38 16 -40 -8 Z';
+  function eye(id, cx, cy, m) {
+    let rays = '';
+    for (let a = 0; a < 16; a++) {
+      const t = a / 16 * Math.PI * 2;
+      rays += `<path d="M ${(2 + Math.cos(t) * 11).toFixed(1)} ${(4 + Math.sin(t) * 16).toFixed(1)} L ${(2 + Math.cos(t) * 25).toFixed(1)} ${(4 + Math.sin(t) * 31).toFixed(1)}"/>`;
+    }
+    return `
+    <g transform="translate(${cx} ${cy})">
+     <g id="${id}" transform="scale(0.88 0.88)">
+      <g transform="scale(${m} 1)">
+        <path d="${SCL}" fill="#FFFFFF"/>
+        <g clip-path="url(#sclClip)">
+          <path d="M -50 -44 L 56 -44 L 56 -10 C 22 -24 -20 -22 -50 2 Z" fill="#CDD2EC"/>
+          <ellipse cx="2" cy="4" rx="27" ry="33" fill="url(#irisGrad)"/>
+          <ellipse cx="2" cy="-8" rx="27" ry="21" fill="#3A160A" opacity="0.45"/>
+          <g stroke="#5A230D" stroke-width="1" opacity="0.35">${rays}</g>
+          <ellipse cx="2" cy="27" rx="17" ry="7" fill="#FFE59E" opacity="0.75" filter="url(#soft2)"/>
+          <ellipse cx="2" cy="3" rx="9.5" ry="14.5" fill="#1F0A05"/>
+          <ellipse cx="2" cy="4" rx="27" ry="33" fill="none" stroke="#2B0F06" stroke-width="2.2"/>
+          <path d="M -50 -44 L 56 -44 L 56 -14 C 22 -30 -22 -26 -50 -2 Z" fill="#3A1A20" opacity="0.18"/>
+        </g>
+        <path d="M -46 -1 C -36 -30 10 -43 44 -24 C 50 -21 56 -17 60 -11 C 53 -13 48 -14 44 -13 C 14 -32 -26 -27 -41 3 Z" fill="#22141C"/>
+        <path d="M 28 -32 L 44 -46 L 39 -28 Z M 40 -27 L 60 -37 L 50 -21 Z M 49 -19 L 66 -22 L 55 -12 Z" fill="#22141C"/>
+        <path d="M -41 3 L -45 9" stroke="#22141C" stroke-width="2" stroke-linecap="round"/>
+        <path d="M -34 -37 C -12 -51 22 -49 46 -32" fill="none" stroke="#A86A6C" stroke-width="1.7" stroke-linecap="round"/>
+        <path d="M -20 33 C 2 38 24 34 38 22" fill="none" stroke="#6A3438" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M 28 29 C 35 25 40 18 43 10" fill="none" stroke="#3A1C22" stroke-width="2.6" stroke-linecap="round"/>
+        <path d="M 22 34 L 24 40 M 32 29 L 36 34" stroke="#3A1C22" stroke-width="1.4" stroke-linecap="round"/>
+      </g>
+      <ellipse cx="-9" cy="-9" rx="8" ry="10.5" fill="#FFFFFF"/>
+      <circle cx="12" cy="17" r="3.6" fill="#FFFFFF"/>
+      <circle cx="-13" cy="19" r="1.9" fill="#FFFFFF" opacity="0.9"/>
+      <circle cx="10" cy="-14" r="1.6" fill="#FFFFFF" opacity="0.85"/>
+     </g>
+    </g>`;
+  }
+  function brow(cx, cy, m) {
+    return `<g transform="translate(${cx} ${cy}) scale(${0.88 * m} 0.88)"><path d="M -36 -58 C -12 -71 20 -74 48 -60 C 20 -67 -10 -65 -36 -58 Z" fill="#2A2450" stroke="#2A2450" stroke-width="1.2" stroke-linejoin="round"/></g>`;
+  }
+
+  const EYE_Y = 428, EL = 294, ER = 426;
+
+  // ---------- compose ----------
+  const svg = `
+  <defs>
+    <clipPath id="sclClip"><path d="${SCL}"/></clipPath>
+    <clipPath id="faceClip"><path d="${FACE}"/></clipPath>
+    <clipPath id="bangsClip"><path d="${BANGS}"/></clipPath>
+    <clipPath id="neckClip"><path d="${NECK}"/></clipPath>
+    <clipPath id="bodyClip"><path d="${BODY}"/></clipPath>
+    <clipPath id="backClip"><path d="${BACKHAIR}"/></clipPath>
+    <clipPath id="lockLClip"><path d="${LOCK_L}"/></clipPath>
+    <clipPath id="lockRClip"><path d="${LOCK_R}"/></clipPath>
+    <clipPath id="jrClip"><path d="${JACKET_R}"/></clipPath>
+    <clipPath id="jlClip"><path d="${JACKET_L}"/></clipPath>
+    <linearGradient id="irisGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3D1A0E"/><stop offset="0.42" stop-color="#93401A"/>
+      <stop offset="0.78" stop-color="#E0892C"/><stop offset="1" stop-color="#FFD36B"/>
+    </linearGradient>
+    <linearGradient id="bangsGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5A55A2"/><stop offset="0.55" stop-color="#46418A"/><stop offset="1" stop-color="#3A3574"/>
+    </linearGradient>
+    <linearGradient id="lockGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#46418A"/><stop offset="1" stop-color="#3B3678"/>
+    </linearGradient>
+    <filter id="soft2" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="soft5" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="5"/></filter>
+  </defs>
+  <rect x="-2000" y="-2000" width="4720" height="4900" fill="${C.bg}"/>
+
+  <g id="figure">
+    <!-- back hair -->
+    <g id="headBack">
+      <path d="${BACKHAIR}" fill="${C.hairBack}" stroke="${C.hairLine}" stroke-width="2.6" stroke-linejoin="round"/>
+      <g clip-path="url(#backClip)">
+        <path d="M 290 470 C 320 440 400 440 430 470 L 440 700 L 280 700 Z" fill="${C.hairDeep}" filter="url(#soft5)"/>
+        <path d="M 540 240 C 566 330 566 480 590 700 L 640 700 L 640 200 Z" fill="${C.hairDeep}" opacity="0.6"/>
+        <g fill="none" stroke="#4E4A96" stroke-width="1.4" opacity="0.6" stroke-linecap="round">
+          <path d="M 172 330 C 168 450 166 560 140 676"/><path d="M 190 380 C 188 500 184 600 168 700"/>
+          <path d="M 548 330 C 552 450 556 560 578 676"/><path d="M 532 390 C 534 500 540 600 556 700"/>
+        </g>
+      </g>
+    </g>
+
+    <!-- body -->
+    <g id="body">
+      <path d="${BODY}" fill="${C.shirt}" stroke="${C.clothLine}" stroke-width="2.4" stroke-linejoin="round"/>
+      <g clip-path="url(#bodyClip)">
+        <path d="M 360 700 L 400 700 L 398 900 L 368 900 C 372 820 368 760 360 700 Z" fill="${C.shirtShade}" opacity="0.8"/>
+        <path d="M 330 760 C 342 790 346 830 344 880" fill="none" stroke="${C.shirtShade}" stroke-width="2"/>
+      </g>
+      <circle cx="360" cy="836" r="4.2" fill="#EDE6EE" stroke="${C.clothLine}" stroke-width="1.4"/>
+      <circle cx="360" cy="884" r="4.2" fill="#EDE6EE" stroke="${C.clothLine}" stroke-width="1.4"/>
+
+      <path d="${JACKET_L}" fill="${C.jacket}" stroke="${C.clothLine}" stroke-width="2.6" stroke-linejoin="round"/>
+      <g clip-path="url(#jlClip)">
+        <path d="M 70 840 C 100 780 160 748 230 730 C 262 722 286 712 304 700 L 300 690 C 280 704 250 716 220 722 C 140 742 90 780 60 860 Z" fill="${C.jacketHi}" opacity="0.7"/>
+        <path d="M 300 700 C 296 740 308 774 328 806 L 322 900 L 300 900 C 302 840 296 780 290 720 Z" fill="${C.jacketShade}" opacity="0.7"/>
+        <path d="M 150 800 C 170 830 180 860 184 900" fill="none" stroke="${C.jacketShade}" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="${LOCK_L}" transform="translate(14 10)" fill="${C.jacketShade}" opacity="0.85"/>
+        <path d="${LOCK_L2}" transform="translate(12 8)" fill="${C.jacketShade}" opacity="0.85"/>
+      </g>
+      <path d="${JACKET_R}" fill="${C.jacket}" stroke="${C.clothLine}" stroke-width="2.6" stroke-linejoin="round"/>
+      <g clip-path="url(#jrClip)">
+        <path d="M 420 690 C 470 740 560 760 620 800 C 650 830 660 870 662 900 L 398 900 L 390 800 Z" fill="${C.jacketShade}" opacity="0.75"/>
+        <path d="M 490 730 C 540 742 590 764 620 800" fill="none" stroke="${C.jacketHi}" stroke-width="3" opacity="0.6" stroke-linecap="round"/>
+        <path d="M 560 810 C 548 840 540 870 538 900" fill="none" stroke="#21414A" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="${LOCK_R}" transform="translate(12 10)" fill="#21414A" opacity="0.85"/>
+      </g>
+
+      <!-- neck -->
+      <path d="${NECK}" fill="${C.skin}"/>
+      <g clip-path="url(#neckClip)">
+        <path d="${FACE}" transform="translate(6 50)" fill="${C.skinShade}"/>
+        <path d="M 378 560 C 384 620 386 660 392 700 L 420 700 L 420 540 Z" fill="${C.skinShade}"/>
+        <path d="M 340 650 C 350 660 370 662 380 652" fill="none" stroke="${C.skinShade}" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <path d="M 322 560 C 324 600 322 650 314 688" fill="none" stroke="${C.skinLine}" stroke-width="2.2" stroke-linecap="round"/>
+      <path d="M 398 560 C 396 600 398 650 406 688" fill="none" stroke="${C.skinLine}" stroke-width="2.6" stroke-linecap="round"/>
+
+      <!-- collar -->
+      <path d="M 318 672 C 306 700 296 724 288 744 L 350 754 C 354 736 358 722 360 714 Z" fill="${C.shirt}" stroke="${C.clothLine}" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M 402 672 C 414 700 424 724 432 744 L 370 754 C 366 736 362 722 360 714 Z" fill="#EAE4EC" stroke="${C.clothLine}" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M 300 735 L 346 744" stroke="${C.shirtShade}" stroke-width="2" stroke-linecap="round"/>
+
+      <!-- ribbon -->
+      <g stroke="#5E1A24" stroke-width="2" stroke-linejoin="round">
+        <path d="M 354 748 C 350 770 344 792 338 814 L 349 807 L 357 818 C 359 794 360 770 360 750 Z" fill="${C.ribbonShade}"/>
+        <path d="M 366 748 C 372 770 378 790 386 810 L 375 805 L 367 816 C 366 792 364 770 361 750 Z" fill="${C.ribbonShade}"/>
+        <path d="M 360 744 C 342 722 312 724 314 744 C 316 766 342 764 360 744 Z" fill="${C.ribbon}"/>
+        <path d="M 360 744 C 378 722 408 724 406 744 C 404 766 378 764 360 744 Z" fill="${C.ribbon}"/>
+        <ellipse cx="360" cy="745" rx="8.5" ry="9.5" fill="${C.ribbon}"/>
+      </g>
+      <path d="M 322 740 C 326 732 336 730 344 736" fill="none" stroke="#F08A92" stroke-width="2" stroke-linecap="round"/>
+      <path d="M 392 750 C 398 756 402 752 402 746" fill="none" stroke="${C.ribbonShade}" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="357" cy="741" r="2.2" fill="#F6A0A8"/>
+    </g>
+
+    <!-- head front -->
+    <g id="headFront">
+      <!-- right lock behind ear -->
+      <g id="lockR">
+        <path d="${LOCK_R2}" fill="${C.hairShade}" stroke="${C.hairLine}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="${LOCK_R}" fill="url(#lockGrad)" stroke="${C.hairLine}" stroke-width="2.4" stroke-linejoin="round"/>
+        <g clip-path="url(#lockRClip)">
+          <path d="M 500 330 C 520 420 534 520 524 600 C 520 700 540 770 570 840 L 600 840 L 600 330 Z" fill="${C.hairShade}" opacity="0.75"/>
+          <path d="M 500 420 C 506 480 508 540 504 600" fill="none" stroke="${C.hairHi}" stroke-width="4" stroke-linecap="round" opacity="0.8"/>
+          <path d="M 502 620 C 500 680 508 730 520 770" fill="none" stroke="${C.hairLine}" stroke-width="1.3" opacity="0.6"/>
+        </g>
+      </g>
+
+      <!-- face -->
+      <path d="${FACE}" fill="${C.skin}"/>
+      <g clip-path="url(#faceClip)">
+        <path d="M 468 320 C 478 420 452 490 412 540 C 396 562 380 580 360 594 L 520 620 L 520 300 Z" fill="${C.skinShade}"/>
+        <path d="${BANGS}" transform="translate(6 16)" fill="${C.skinShade}"/>
+        <path d="${LOCK_L}" transform="translate(9 5)" fill="${C.skinShade}"/>
+        <ellipse cx="300" cy="380" rx="40" ry="20" fill="#FFF4EE" opacity="0.6" filter="url(#soft5)"/>
+      </g>
+      <path d="M 480 340 C 486 420 462 494 414 548 C 392 572 374 588 360 592 C 346 590 330 574 308 552" fill="none" stroke="${C.skinLine}" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M 488 380 C 482 460 452 512 412 552" fill="none" stroke="${C.skinLine}" stroke-width="1.2" opacity="0"/>
+
+      <!-- ear (viewer's right) + earring -->
+      <g id="ear">
+        <path d="M 484 398 C 496 382 518 386 516 408 C 514 430 504 448 490 462 C 484 464 482 456 484 448 Z" fill="${C.skin}" stroke="${C.skinLine}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="M 494 404 C 506 400 508 418 500 432 C 496 438 494 444 496 448" fill="none" stroke="${C.skinDeep}" stroke-width="2" stroke-linecap="round"/>
+        <path d="M 486 410 C 492 420 492 436 486 446 Z" fill="${C.skinShade}"/>
+        <g id="earring">
+          <circle cx="490" cy="466" r="3" fill="${C.gold}" stroke="${C.goldLine}" stroke-width="1"/>
+          <path d="M 490 469 L 490 476" stroke="${C.goldLine}" stroke-width="1.4"/>
+          <path d="M 490 476 C 483 484 483 493 490 498 C 497 493 497 484 490 476 Z" fill="${C.ribbon}" stroke="#6B1D26" stroke-width="1.3"/>
+          <path d="M 488 484 C 487 488 487 491 489 493" fill="none" stroke="#FFC4CA" stroke-width="1.4" stroke-linecap="round"/>
+        </g>
+      </g>
+
+      <!-- features -->
+      <g id="features">
+        <g clip-path="url(#faceClip)"><g filter="url(#soft5)" opacity="0.38">
+          <ellipse cx="282" cy="492" rx="36" ry="14" fill="#FF8C8C"/>
+          <ellipse cx="438" cy="492" rx="36" ry="14" fill="#FF8C8C"/>
+          <ellipse cx="360" cy="470" rx="24" ry="8" fill="#FF9F9A" opacity="0.5"/>
+        </g></g>
+        <g stroke="#E77B80" stroke-width="1.6" stroke-linecap="round" opacity="0.75">
+          <path d="M 266 498 l 7 -10 M 278 499 l 7 -10 M 290 498 l 7 -10"/>
+          <path d="M 424 498 l 7 -10 M 436 499 l 7 -10 M 448 498 l 7 -10"/>
+        </g>
+        ${eye('eyeL', EL, EYE_Y, -1)}
+        ${eye('eyeR', ER, EYE_Y, 1)}
+        <!-- nose -->
+        <path d="M 365 478 C 372 486 370 494 361 497 L 367 498 C 376 492 374 482 365 478 Z" fill="${C.skinShade}"/>
+        <path d="M 366 476 C 369 486 367 492 359 496" fill="none" stroke="#B9736C" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="358" cy="482" r="1.8" fill="#FFFFFF" opacity="0.8"/>
+        <!-- mouth -->
+        <path d="M 346 536 C 354 549 369 549 377 534 C 367 539 356 539 346 536 Z" fill="#B4505B"/>
+        <path d="M 352 543 C 358 547 366 547 371 542 C 365 543 358 543 352 543 Z" fill="#E7848A"/>
+        <path d="M 338 531 C 350 539 372 539 385 529" fill="none" stroke="#6B2A33" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="M 336 528 L 339 532 M 387 527 L 384 531" stroke="#6B2A33" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M 354 557 C 360 559 366 559 371 556" fill="none" stroke="${C.skinDeep}" stroke-width="1.6" stroke-linecap="round"/>
+      </g>
+
+      <!-- left front locks -->
+      <g id="lockL">
+        <path d="${LOCK_L2}" fill="${C.hairShade}" stroke="${C.hairLine}" stroke-width="2.2" stroke-linejoin="round"/>
+        <path d="${LOCK_L}" fill="url(#lockGrad)" stroke="${C.hairLine}" stroke-width="2.6" stroke-linejoin="round"/>
+        <g clip-path="url(#lockLClip)">
+          <path d="M 262 300 C 258 400 262 520 258 620 C 256 680 248 720 240 760 L 300 760 L 300 300 Z" fill="${C.hairShade}" opacity="0.8"/>
+          <path d="M 236 400 C 232 470 232 540 228 600" fill="none" stroke="${C.hairHi}" stroke-width="4.5" stroke-linecap="round" opacity="0.85"/>
+          <path d="M 238 420 C 236 450 236 480 234 510" fill="none" stroke="${C.hairSpec}" stroke-width="2" stroke-linecap="round"/>
+          <path d="M 246 560 C 244 640 236 700 216 770" fill="none" stroke="${C.hairLine}" stroke-width="1.3" opacity="0.6"/>
+        </g>
+      </g>
+
+      <!-- bangs -->
+      <path d="${BANGS}" fill="url(#bangsGrad)" stroke="${C.hairLine}" stroke-width="2.6" stroke-linejoin="round"/>
+      <g clip-path="url(#bangsClip)">
+        <path d="M 430 150 L 540 150 L 540 450 L 478 450 C 470 400 460 350 452 310 C 446 260 440 210 430 150 Z" fill="${C.hairShade}" opacity="0.6"/>
+        <g fill="${C.hairHi}" opacity="0.9">${ring}</g>
+        <g fill="${C.hairSpec}">${ringSpec}</g>
+        <g fill="none" stroke="${C.hairLine}" stroke-width="1.3" opacity="0.55" stroke-linecap="round">${strands}</g>
+        <g fill="none" stroke="${C.hairLine}" stroke-width="1.8" opacity="0.8" stroke-linecap="round">${separators}</g>
+        <path d="M 280 170 C 300 158 330 152 356 151" fill="none" stroke="${C.hairHi}" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+      </g>
+      <!-- ahoge -->
+      <path id="ahoge" d="M 362 150 C 352 112 372 84 404 90 C 386 96 374 116 375 150 Z" fill="${C.hairBase}" stroke="${C.hairLine}" stroke-width="2.2" stroke-linejoin="round"/>
+      <!-- hair clips -->
+      <g transform="translate(456 292)">
+        <rect x="-3.5" y="-24" width="7" height="48" rx="3.5" fill="${C.gold}" stroke="${C.goldLine}" stroke-width="1.5" transform="rotate(28)"/>
+        <rect x="-3.5" y="-24" width="7" height="48" rx="3.5" fill="${C.gold}" stroke="${C.goldLine}" stroke-width="1.5" transform="rotate(-12)"/>
+        <circle cx="-2" cy="-12" r="1.6" fill="#FFF6D8"/>
+      </g>
+      <!-- brows, seen through bangs -->
+      <g opacity="0.88">
+        ${brow(EL, EYE_Y, -1)}
+        ${brow(ER, EYE_Y, 1)}
+      </g>
+    </g>
+  </g>`;
+  const root = document.getElementById('art');
+  root.innerHTML = svg;
+
+  // ---------- animation ----------
+  const $ = id => document.getElementById(id);
+  const fig = $('figure'), body = $('body'), hb = $('headBack'), hf = $('headFront');
+  const lockL = $('lockL'), lockR = $('lockR'), ahoge = $('ahoge'), earring = $('earring');
+  const eyeL = $('eyeL'), eyeR = $('eyeR');
+  const t0 = performance.now();
+  let nextBlink = 1800, blinkStart = -1, doubleBlink = false;
+
+  function frame(now) {
+    const t = (now - t0) / 1000;
+    const br = Math.sin(t * 1.35);
+    fig.setAttribute('transform', `translate(0 ${(br * 1.6).toFixed(2)})`);
+    body.setAttribute('transform', `translate(360 900) scale(${(1 + br * 0.003).toFixed(4)} ${(1 + br * 0.005).toFixed(4)}) translate(-360 -900)`);
+    const hr = (Math.sin(t * 0.55) * 0.8).toFixed(3);
+    const headT = `translate(0 24) rotate(${hr} 360 640) translate(0 ${(-br * 0.8).toFixed(2)})`;
+    hb.setAttribute('transform', headT);
+    hf.setAttribute('transform', headT);
+    lockL.setAttribute('transform', `rotate(${(Math.sin(t * 1.1) * 1.1).toFixed(3)} 250 320)`);
+    lockR.setAttribute('transform', `rotate(${(Math.sin(t * 1.1 + 0.8) * -1.0).toFixed(3)} 500 340)`);
+    ahoge.setAttribute('transform', `rotate(${(Math.sin(t * 1.9) * 4).toFixed(3)} 368 150)`);
+    earring.setAttribute('transform', `rotate(${(Math.sin(t * 2.2) * 6).toFixed(3)} 490 466)`);
+
+    let s = 1;
+    const el = now - t0;
+    if (blinkStart < 0 && el > nextBlink) blinkStart = el;
+    if (blinkStart >= 0) {
+      const p = (el - blinkStart) / 180;
+      if (p >= 1) {
+        blinkStart = -1;
+        if (!doubleBlink && Math.random() < 0.25) { doubleBlink = true; nextBlink = el + 120; }
+        else { doubleBlink = false; nextBlink = el + 2600 + Math.random() * 3200; }
+      } else {
+        s = p < 0.45 ? 1 - p / 0.45 : (p - 0.45) / 0.55;
+        s = Math.max(0.06, s);
+      }
+    }
+    const sc = `scale(0.88 ${(0.88 * s).toFixed(3)})`;
+    eyeL.setAttribute('transform', sc);
+    eyeR.setAttribute('transform', sc);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

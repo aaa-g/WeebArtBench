@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Portrait</title><style>*{box-sizing:border-box}html,body,svg{display:block;width:100%;height:100%;margin:0;overflow:hidden;background:#FAF7F2}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Anime portrait of a young woman with amber eyes, windswept teal hair and a vermilion camellia jacket"></svg><script>
+'use strict';
+const svg=document.querySelector('svg'),ns=svg.namespaceURI,defs=el('defs',{},svg);
+function el(tag,attrs,parent){const n=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);parent.appendChild(n);return n}
+let g=svg;
+function group(t='',parent=svg){return el('g',t?{transform:t}:{},parent)}
+function path(d,fill='none',stroke='none',w=1){return el('path',{d,fill,stroke,'stroke-width':w,'stroke-linecap':'round','stroke-linejoin':'round'},g)}
+function line(d,c,w=1){return path(d,'none',c,w)}
+function oval(x,y,rx,ry,c){return el('ellipse',{cx:x,cy:y,rx,ry,fill:c},g)}
+function grad(id,stops,x2='0%',y2='100%',rad=false){let n=el(rad?'radialGradient':'linearGradient',rad?{id}:{id,x1:'0%',y1:'0%',x2,y2},defs);stops.forEach(([offset,color,opacity=1])=>el('stop',{offset,'stop-color':color,'stop-opacity':opacity},n));return 'url(#'+id+')'}
+const ink='#292534',hair=grad('silk',[[0,'#527977'],[.28,'#375958'],[.62,'#233c44'],[1,'#232835']],'55%','85%'),ridge='#567c78',glint='#86a59a',dark='#22343d',skin=grad('skin',[[0,'#ffe9d1'],[.56,'#ffdec9'],[1,'#edb8ab']],'85%','52%'),blush=grad('blush',[[0,'#ea887e',.43],[1,'#f79088',0]],0,0,true),iris=grad('amber',[[0,'#352d39'],[.32,'#714331'],[.66,'#d88b38'],[1,'#ffda7d']]),coat=grad('lacquer',[[0,'#e77a58'],[.5,'#c35949'],[1,'#963d43']],'85%','70%'),gold='#f3c987';
+const lock=(d,f=hair)=>path(d,f,ink,2.4);
+el('rect',{width:720,height:900,fill:'#FAF7F2'},g);
+// Back of the wind-lifted bob, including its copper lining.
+lock('M328 110C232 105 155 165 130 279C107 376 126 475 79 532Q57 560 28 559Q63 584 111 550Q80 608 39 610Q95 637 151 578Q123 642 67 650Q130 675 194 608Q171 666 139 681Q205 681 249 621Q243 658 217 682Q293 655 325 604L474 599Q523 661 602 651Q562 634 555 593Q600 633 659 608Q614 606 587 551Q618 568 649 555Q603 538 600 459C605 345 611 250 549 174Q469 81 328 110Z');
+lock('M171 328C161 428 158 561 81 606Q126 604 169 551Q148 610 104 640Q163 628 201 557Q190 625 151 660Q211 626 235 556Q228 614 205 641Q270 593 275 507L245 333Z','#b46b57');
+lock('M511 321Q552 350 558 469Q560 573 612 611Q565 598 545 563Q552 611 579 630Q520 612 501 553Z','#ad6757');
+for(const d of ['M145 325Q127 517 72 555','M155 412Q141 550 96 579','M180 428Q174 569 122 616','M198 450Q192 570 167 607','M553 384Q556 548 592 582','M575 399Q569 513 597 553'])line(d,'#6b7670',1.4);
+// Neck and shoulders.
+lock('M301 547Q315 654 279 693Q257 722 176 749L200 886L541 883L553 744Q477 718 458 687Q439 653 456 544Z',skin);
+path('M301 547L456 535Q441 603 448 642Q414 625 381 646Q340 672 306 658Q313 593 301 547Z','#ce948b');
+line('M306 684Q325 699 339 734M447 670Q425 694 417 724','#ce9589',2);
+lock('M281 667Q253 678 214 705Q168 730 110 744Q60 756 40 808L7 918H715Q699 841 672 794Q655 763 603 747Q531 723 456 668Q445 696 414 715L362 778Q316 729 281 667Z',coat);
+path('M8 913Q43 815 76 790Q54 850 64 901L120 825Q98 871 99 912ZM545 731Q627 757 660 789Q617 775 586 781ZM639 810Q674 845 710 908H669Z','#a44643');
+lock('M278 650Q301 677 364 719L422 802L384 900H337L308 778L253 701Z','#283e45');
+lock('M455 649L484 691Q456 742 402 785Q372 810 344 908H288Q320 811 360 756Q409 701 455 649Z','#30494d');
+line('M278 660Q310 696 358 725M464 659Q432 708 372 761Q325 821 298 903',gold,3);
+line('M484 696Q454 748 405 787Q375 818 351 901','#713638',2);
+line('M43 900Q68 810 113 759M590 752Q625 798 654 901','#823f40',2);
+// Embroidered botanical spray follows the right lapel.
+function flower(x,y,s,rot,colors){let prev=g;g=group('translate('+x+' '+y+') rotate('+rot+') scale('+s+')',prev);let base=g;for(let i=0;i<5;i++){g=group('rotate('+i*72+')',base);path('M0 2C-8 -1 -15 -9 -12 -16Q-10 -22 -4 -19Q0 -26 6 -21C15 -21 17 -8 0 2Z',colors[0],colors[1],1.2);line('M0 -2Q4 -8 5 -14',colors[1],1)}g=base;oval(0,0,3.5,3.5,gold);g=prev}
+for(const d of ['M447 912Q496 843 563 785','M485 861Q525 853 557 830','M504 840Q505 802 523 784','M544 806Q567 803 584 790'])line(d,'#ecc28a',2);
+for(const [x,y,a] of [[475,877,12],[494,851,78],[502,843,-19],[515,823,63],[535,812,8],[556,795,55],[517,803,-8],[545,839,70],[565,799,77]]){g=group('translate('+x+' '+y+') rotate('+a+')');path('M0 0Q-10 -7 -4 -22Q5 -15 0 0Z','#edbc83');g=svg}
+flower(526,830,.72,19,['#eaa77c','#a75648']);flower(565,780,.43,-19,['#f4cca0','#b46b56']);flower(463,890,.94,-12,['#e69a74','#a75648']);
+// Face, ears and warm occlusion under fringe.
+lock('M209 359Q179 314 163 352Q148 404 181 447Q197 466 220 452ZM509 358Q542 317 557 350Q569 394 541 436Q523 458 504 448Z',skin);
+path('M522 375Q544 345 548 364Q554 386 536 408Q544 383 530 389Z','#d69a8e');
+line('M530 426Q550 412 552 383M177 366Q192 356 201 393','#b87e77',2);
+lock('M198 322Q195 229 290 207Q414 155 511 254Q548 307 528 412Q516 484 490 523Q468 555 412 592Q389 609 371 611Q346 611 303 582Q241 543 222 504Q197 447 198 322Z',skin);
+path('M199 328Q237 289 331 252L499 243Q532 278 531 332Q513 333 510 374Q501 343 487 318Q465 317 445 332L452 313Q426 330 405 334Q425 306 426 290Q383 321 332 335Q351 315 352 303Q287 340 242 347L242 330Q215 373 210 413Z','#ecb9a8');
+oval(249,444,54,34,blush);oval(471,441,54,31,blush);oval(370,471,22,16,blush);
+for(let side of [-1,1])for(let i=0;i<6;i++){let x=365+side*(91+i*5),y=443+Math.sin(i)*3;line('M'+x+' '+y+'l-3 6','#e4a094',1)}
+// Eyes are drawn in local coordinates, from tear duct to outer wing.
+function eye(x,y,s,dir){g=group('translate('+x+' '+y+') scale('+(dir*s)+' '+s+')');const aperture='M0 7Q13 -18 39 -21Q63 -25 83 -9Q80 13 58 23Q25 34 0 7Z';
+path(aperture,'#fff3e5','#76524e',1.4);let cp=el('clipPath',{id:'eye'+x},defs);el('path',{d:aperture},cp);let base=g;g=el('g',{'clip-path':'url(#eye'+x+')'},base);
+oval(43,0,22,27,ink);oval(43,.3,19.5,24.8,iris);path('M25 6Q33 23 47 21Q56 20 61 9Q58 25 44 25Q30 25 25 6Z','#ffdb88');
+for(let i=0;i<15;i++){let a=i*Math.PI/14;line('M'+(43+14*Math.cos(a))+' '+(3+14*Math.sin(a))+'l'+(2.7*Math.cos(a))+' '+(3.5*Math.sin(a)),'#edb25f',1.35)}
+oval(43,-1,8.8,14,'#3f3035');path('M0 5Q30 -22 82 -6L85 -25H0Z','#644752').setAttribute('opacity','.25');oval(48*1+dir*5,-11,6.1,5.1,'#fff9ec');oval(34,11,3.2,2.5,'#ffeac1');oval(55,4,1.6,1.6,'#fff6d9');g=base;
+path('M-1 9Q10 -16 35 -23Q62 -31 81 -14Q87 -12 93 -18Q91 -10 83 -5Q81 0 77 1Q79 -9 71 -13Q32 -33 -1 9Z',ink);
+path('M69 -17Q81 -13 87 -24Q86 -16 82 -12ZM77 -12Q88 -8 96 -15Q92 -6 81 -6Z',ink);
+line('M8 13Q31 33 58 23Q72 18 78 9','#875d56',1.5);line('M64 21q5 0 8 -2M71 17q5 1 8 -2','#4c363d',1.7);
+line('M4 -4Q34 -41 72 -25','#ac776b',1.7);line('M16 23Q30 31 39 30','#d8a395',1.25);
+path('M1 -42Q29 -62 55 -59Q68 -59 80 -52Q59 -55 51 -52Q23 -49 4 -36Z','#414044');g=svg}
+eye(337,389,1.10,-1);eye(399,386,1.14,1);
+path('M367 411Q365 439 354 461Q351 466 361 469Q355 462 361 457Z','#e6b0a0');
+line('M356 470q3 4 7 3M377 472q4 -3 8 -2','#b27972',1.7);oval(367,462,4.3,2,'#ffe9d0');
+path('M331 516Q345 515 358 510Q366 508 371 511Q380 507 389 509L409 508Q392 520 374 525Q351 530 331 516Z','#df9a90');
+path('M332 516Q346 519 361 515Q379 511 391 512Q398 512 408 508Q392 517 376 516Q350 523 332 516Z','#925e60');line('M356 522Q369 526 380 521','#ffcfb6',2.4);line('M408 508q3 -2 5 0','#c0867d',1.3);
+// The crown and major overlapping bang shapes.
+lock('M140 404C118 334 130 219 190 151C229 104 295 79 357 85Q393 72 432 87Q493 94 539 140Q609 211 582 339Q573 383 549 410Q559 369 540 340Q535 371 517 382Q527 335 500 293Q487 314 451 327Q470 302 467 281Q429 322 387 332Q414 302 411 277Q372 317 314 338Q339 316 347 292Q299 332 241 348Q257 331 262 313Q222 361 204 412Q199 381 200 360Q174 425 137 455Q147 432 140 404Z');
+lock('M380 97C285 106 199 188 179 289C162 374 169 448 124 503Q103 529 77 536Q129 539 167 483Q151 532 118 554Q178 537 201 461Q209 431 213 394Q220 351 249 310Q204 346 190 399Q206 328 242 270Q298 175 380 97Z');
+lock('M375 97C329 118 294 160 267 202Q223 260 191 285Q215 284 241 264Q214 307 186 336Q246 321 298 258Q349 208 375 145Q384 119 405 103Z');
+lock('M406 98Q364 110 345 157Q327 224 266 284Q248 303 229 314Q284 304 322 264Q301 302 275 322Q346 302 384 238Q416 180 423 134Z');
+lock('M418 99Q392 127 392 173Q387 234 353 279Q342 295 322 312Q378 296 409 248Q401 287 379 310Q437 281 449 219Q467 145 431 103Z');
+lock('M431 101Q458 138 453 202Q451 262 418 302Q467 283 481 243Q478 282 460 300Q506 273 505 221Q501 144 451 106Z');
+lock('M446 102Q492 131 504 187Q518 251 503 299Q495 323 487 333Q512 320 522 289Q551 343 525 408Q509 449 521 496Q526 523 548 542Q533 506 541 474Q542 516 570 540Q557 505 569 458Q599 352 575 264Q554 153 468 111Z');
+// Directional broken bands of sheen.
+const shine=[
+'M151 299Q167 189 254 133Q199 180 177 238L183 213Q170 254 162 289L162 270Z',
+'M199 268Q230 191 297 147Q268 175 250 204L258 197Q230 237 199 268Z',
+'M235 271Q264 219 303 189Q283 211 270 235L275 231Z',
+'M304 237Q341 190 356 150Q353 177 338 200L342 197Q323 223 304 237Z',
+'M352 236Q380 182 381 146Q388 167 376 198L381 190Q368 221 352 236Z',
+'M400 227Q411 189 406 153Q418 175 412 209L415 202Q411 217 400 232Z',
+'M462 211Q469 170 454 139Q475 163 472 188L474 184Q473 202 462 219Z',
+'M526 244Q524 185 492 151Q528 180 537 219L532 209L537 242Z',
+'M554 410Q575 347 559 284Q579 327 569 367L568 357Z'];
+shine.forEach(d=>path(d,ridge));
+for(const d of ['M133 356Q134 212 244 137','M148 361Q148 278 181 216','M189 280Q220 208 259 176','M201 308Q238 272 262 231','M280 284Q312 255 334 216','M311 271Q346 238 360 199','M365 273Q392 236 398 211','M423 272Q441 242 445 201','M485 249Q495 207 476 160','M548 311Q546 244 524 210','M551 444Q579 363 569 312','M144 494Q178 451 184 396'])line(d,'#79928a',1.45);
+for(const d of ['M157 283Q162 254 172 233','M217 234Q226 218 237 206','M320 216l12 -18','M369 201l5 -14','M408 184l0 -10','M530 212l-5 -16'])line(d,glint,2);
+for(const d of ['M139 399C112 469 133 526 55 546Q91 546 114 519','M207 350C180 404 206 487 158 539','M517 320Q546 371 518 427Q496 490 530 529','M566 203Q609 301 586 403Q574 454 589 477','M253 117Q322 67 398 86Q429 73 456 88','M403 88Q386 62 364 66Q387 69 395 89'])line(d,'#344349',1.65);
+// Gilded camellia comb and dangling pearl earring.
+g=group('translate(541 256) rotate(-31)');
+for(const x of [-9,2]){path('M'+x+' -73q-2 -4 -4 0l3 110q1 7 2 0Z',gold,'#73534d',1.4);oval(x-1,-73,3,4,'#f6d9a3')}
+for(const [x,y,a] of [[-2,-12,-35],[4,-14,43],[0,7,146]]){let b=g;g=group('translate('+x+' '+y+') rotate('+a+')',b);path('M0 0Q-12 -11 -3 -30Q8 -17 0 0Z','#77938a','#e9c58b',1.5);line('M0 -2L-3 -25',gold,1);g=b}
+flower(0,-6,.96,7,['#ca634e','#693f41']);flower(0,-6,.61,42,['#eb8e68','#a65148']);flower(1,-6,.32,4,['#efb482','#a45b4a']);g=svg;
+path('M535 391Q541 380 554 375Q554 396 547 414Q542 427 535 423Q531 419 534 410Z',skin,ink,1.8);path('M539 405Q540 392 550 386Q545 393 545 401Q541 399 539 405Z','#c48c83');oval(541,420,4.5,4.5,gold);line('M540 423Q557 444 545 449Q533 449 540 423',gold,2.2);line('M545 448l0 16','#aa8255',1.6);path('M545 459Q547 467 551 475Q554 485 546 487Q537 486 538 478Q539 471 545 459Z','#f4ddb4','#826958',1.6);line('M542 475l-1 5','#fff6dc',2);
+</script></body></html>
+

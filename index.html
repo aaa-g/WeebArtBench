@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeebArtBench</title>
+<meta name="description" content="Three prompts. Zero libraries. A benchmark for how well AI models draw anime art from first principles.">
+<style>
+  :root{
+    --ink:#1d1d1f; --ink-2:#424245; --ink-3:#6e6e73; --ink-4:#86868b;
+    --line:rgba(0,0,0,.08); --page:#ffffff; --soft:#f5f5f7;
+    --accent:#0071e3; --accent-2:#0077ed;
+    --grad:linear-gradient(92deg,#ff6a88 0%,#c86dd7 38%,#6a8dff 72%,#3cc6ff 100%);
+    --radius:28px;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Segoe UI Variable Display","Segoe UI",Inter,system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,"Cascadia Code",Menlo,Consolas,monospace;
+    --ease:cubic-bezier(.2,.7,.1,1);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+  body{margin:0;font-family:var(--font);color:var(--ink);background:var(--page);
+       -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;letter-spacing:-.011em;line-height:1.47}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  button{font:inherit;color:inherit}
+  .wrap{width:min(1080px,100% - 44px);margin-inline:auto}
+
+  /* ---------- nav ---------- */
+  .nav{position:sticky;top:0;z-index:50;height:52px;
+       background:rgba(255,255,255,.72);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);
+       border-bottom:1px solid transparent;transition:border-color .3s}
+  .nav.scrolled{border-bottom-color:var(--line)}
+  .nav .wrap{height:100%;display:flex;align-items:center;justify-content:space-between}
+  .brand{font-weight:600;font-size:19px;letter-spacing:-.02em;color:var(--ink)}
+  .brand:hover{text-decoration:none}
+  .brand b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:600}
+  .nav ul{display:flex;gap:28px;list-style:none;margin:0;padding:0;font-size:13px}
+  .nav ul a{color:var(--ink-2)}
+  .nav ul a:hover{color:var(--ink);text-decoration:none}
+  .pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:980px;border:0;cursor:pointer;
+        background:var(--accent);color:#fff!important;font-size:12px;font-weight:500}
+  .pill:hover{background:var(--accent-2);text-decoration:none}
+  @media (max-width:640px){.nav ul li:not(:last-child){display:none}}
+
+  /* ---------- hero ---------- */
+  .hero{text-align:center;padding:120px 0 96px;overflow:hidden;position:relative}
+  .hero::before{content:"";position:absolute;inset:-40% -10% auto;height:120%;z-index:-1;
+       background:radial-gradient(40% 40% at 30% 50%,rgba(255,106,136,.14),transparent 70%),
+                  radial-gradient(40% 40% at 70% 45%,rgba(106,141,255,.16),transparent 70%);
+       filter:blur(10px)}
+  .eyebrow{font-size:17px;font-weight:600;color:var(--ink-3);margin:0 0 14px;letter-spacing:-.01em}
+  .hero h1{font-size:clamp(56px,10vw,112px);line-height:1.02;letter-spacing:-.045em;font-weight:700;margin:0}
+  .hero h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero .lede{font-size:clamp(21px,2.6vw,28px);line-height:1.25;color:var(--ink-2);max-width:740px;margin:26px auto 0;font-weight:500;letter-spacing:-.02em}
+  .cta{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-top:40px}
+  .btn{display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 26px;border-radius:980px;font-size:17px;font-weight:500;cursor:pointer;border:0;transition:transform .2s var(--ease),background .2s}
+  .btn:hover{text-decoration:none}
+  .btn:active{transform:scale(.97)}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.primary:hover{background:var(--accent-2)}
+  .btn.ghost{background:transparent;color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .btn.ghost:hover{background:rgba(0,113,227,.06)}
+
+  .stats{display:grid;grid-template-columns:repeat(3,1fr);max-width:760px;margin:88px auto 0;gap:0}
+  .stat{padding:0 18px;border-left:1px solid var(--line)}
+  .stat:first-child{border-left:0}
+  .stat .n{font-size:clamp(40px,6vw,64px);font-weight:700;letter-spacing:-.04em;line-height:1}
+  .stat .l{font-size:14px;color:var(--ink-3);margin-top:10px}
+
+  /* ---------- section heads ---------- */
+  section.block{padding:120px 0}
+  .head{text-align:center;max-width:760px;margin:0 auto 64px}
+  .head h2{font-size:clamp(40px,5.6vw,64px);line-height:1.05;letter-spacing:-.035em;font-weight:700;margin:0}
+  .head p{font-size:21px;color:var(--ink-3);margin:18px 0 0;line-height:1.38;letter-spacing:-.015em}
+
+  /* ---------- challenge cards ---------- */
+  .challenges{display:grid;gap:28px}
+  .ch{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0;border-radius:var(--radius);overflow:hidden;background:#fff;
+      box-shadow:0 1px 2px rgba(0,0,0,.04),0 12px 40px rgba(0,0,0,.06)}
+  .ch-info{padding:52px 52px 44px;display:flex;flex-direction:column}
+  .ch-num{font-family:var(--mono);font-size:13px;color:var(--ink-4);letter-spacing:.02em}
+  .ch-kicker{display:inline-flex;align-items:center;gap:8px;margin-top:22px;font-size:14px;font-weight:600;color:var(--ink-3)}
+  .ch-kicker i{width:8px;height:8px;border-radius:50%;background:var(--grad)}
+  .ch h3{font-size:clamp(34px,4vw,48px);line-height:1.06;letter-spacing:-.035em;margin:8px 0 0;font-weight:700}
+  .ch .sum{font-size:19px;color:var(--ink-2);margin:16px 0 0;line-height:1.42;letter-spacing:-.015em}
+
+  .specs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:var(--line);border-radius:18px;overflow:hidden;margin-top:32px}
+  .spec{background:#fff;padding:16px 18px}
+  .spec .k{font-size:12px;color:var(--ink-4);font-weight:500}
+  .spec .v{font-size:17px;font-weight:600;margin-top:4px;display:flex;align-items:center;gap:10px;letter-spacing:-.015em}
+  .spec .v code{font-family:var(--mono);font-size:15px;font-weight:500}
+  .swatch{width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12);flex:none}
+  .copy-mini{margin-left:auto;border:0;background:var(--soft);border-radius:8px;height:26px;padding:0 9px;font-size:12px;color:var(--ink-2);cursor:pointer}
+  .copy-mini:hover{background:#ebebef}
+
+  .ch-actions{display:flex;gap:12px;margin-top:28px;flex-wrap:wrap}
+  .ch-actions .btn{height:40px;padding:0 20px;font-size:15px}
+
+  .ch-stage{position:relative;display:grid;place-items:center;padding:44px;min-height:520px}
+  .frame{position:relative;width:100%;max-height:560px;border-radius:2px}
+  .frame .outline{position:absolute;inset:0;border:1.5px dashed rgba(0,0,0,.16);border-radius:4px}
+  .frame .corner{position:absolute;width:14px;height:14px;border-color:rgba(0,0,0,.45);border-style:solid;border-width:0}
+  .frame .tl{top:-1px;left:-1px;border-top-width:2px;border-left-width:2px}
+  .frame .tr{top:-1px;right:-1px;border-top-width:2px;border-right-width:2px}
+  .frame .bl{bottom:-1px;left:-1px;border-bottom-width:2px;border-left-width:2px}
+  .frame .br{bottom:-1px;right:-1px;border-bottom-width:2px;border-right-width:2px}
+  .frame .dim{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:6px;color:rgba(0,0,0,.42)}
+  .frame .dim b{font-size:clamp(28px,3.4vw,40px);font-weight:700;letter-spacing:-.03em;color:rgba(0,0,0,.62)}
+  .frame .dim span{font-size:13px;font-family:var(--mono)}
+  .frame .rule{position:absolute;font-family:var(--mono);font-size:11px;color:rgba(0,0,0,.4)}
+  .frame .rule.w{top:-24px;left:0;right:0;text-align:center}
+  .frame .rule.h{right:-12px;top:0;bottom:0;writing-mode:vertical-rl;text-align:center;transform:translateX(100%)}
+  .frame .crop{position:absolute;left:12px;right:12px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:rgba(0,0,0,.4);display:flex;align-items:center;gap:8px}
+  .frame .crop::after{content:"";flex:1;border-top:1px dotted rgba(0,0,0,.25)}
+  .frame .crop.top{top:12px}.frame .crop.bot{bottom:12px}
+
+  .ch.flip{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+  .ch.flip .ch-stage{order:-1}
+  @media (max-width:880px){
+    .ch,.ch.flip{grid-template-columns:1fr}
+    .ch.flip .ch-stage{order:0}
+    .ch-info{padding:36px 28px 32px}
+    .ch-stage{min-height:0;padding:44px 40px 40px}
+  }
+
+  /* prompt drawer */
+  .prompt{grid-column:1/-1;border-top:1px solid var(--line);display:grid;grid-template-rows:0fr;transition:grid-template-rows .5s var(--ease)}
+  .prompt.open{grid-template-rows:1fr}
+  .prompt>div{overflow:hidden}
+  .prompt-inner{padding:32px 52px 44px}
+  .prompt-bar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+  .prompt-bar h4{margin:0;font-size:15px;font-weight:600;color:var(--ink-3)}
+  .prompt pre{margin:0;white-space:pre-wrap;word-wrap:break-word;font-family:var(--mono);font-size:13.5px;line-height:1.65;color:var(--ink-2);
+              background:var(--soft);border-radius:18px;padding:26px 28px;max-height:520px;overflow:auto}
+  @media (max-width:880px){.prompt-inner{padding:24px 20px 28px}}
+
+  /* ---------- results ---------- */
+  #results{transition:background-color .6s var(--ease)}
+  .seg{display:inline-flex;padding:3px;border-radius:12px;background:rgba(0,0,0,.06);position:relative;margin:0 auto}
+  .seg button{position:relative;z-index:1;border:0;background:transparent;height:34px;padding:0 18px;border-radius:9px;font-size:14px;font-weight:500;color:var(--ink-2);cursor:pointer;transition:color .2s}
+  .seg button[aria-selected="true"]{color:var(--ink)}
+  .seg .thumb{position:absolute;top:3px;bottom:3px;border-radius:9px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 3px 8px rgba(0,0,0,.06);transition:left .35s var(--ease),width .35s var(--ease)}
+  .seg-wrap{display:flex;flex-direction:column;align-items:center;gap:14px;margin-bottom:56px}
+  .seg-meta{font-size:13px;color:var(--ink-3);display:flex;align-items:center;gap:10px;font-family:var(--mono)}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:48px 36px}
+  .card{cursor:zoom-in;border:0;background:none;padding:0;text-align:left;display:block;width:100%}
+  .card .view{position:relative;width:100%;overflow:hidden}
+  .card iframe{position:absolute;top:0;left:0;border:0;transform-origin:0 0;pointer-events:none;background:transparent}
+  .card .cap{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-top:16px;padding:0 2px}
+  .card .cap b{font-size:17px;font-weight:600;letter-spacing:-.015em}
+  .card .cap span{font-size:13px;color:var(--ink-3)}
+  .card .missing{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--ink-4);font-size:14px;border:1.5px dashed rgba(0,0,0,.12);border-radius:4px}
+  .card:focus-visible{outline:3px solid rgba(0,113,227,.5);outline-offset:8px;border-radius:6px}
+  .card .view::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,0);transition:background .25s}
+  .card:hover .view::after{background:rgba(0,0,0,.02)}
+
+  .empty{max-width:640px;margin:0 auto;text-align:center;padding:56px 32px;border-radius:var(--radius);border:1.5px dashed rgba(0,0,0,.14)}
+  .empty h3{margin:0;font-size:28px;letter-spacing:-.03em}
+  .empty p{color:var(--ink-3);font-size:17px;margin:12px 0 0}
+  .empty pre{text-align:left;font-family:var(--mono);font-size:13px;line-height:1.6;background:rgba(255,255,255,.7);border-radius:14px;padding:18px 20px;margin:24px 0 0;overflow:auto;color:var(--ink-2)}
+
+  /* ---------- rules ---------- */
+  .rules{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+  .rule-card{background:var(--soft);border-radius:var(--radius);padding:36px 32px}
+  .rule-card .ico{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.06);font-size:20px}
+  .rule-card h3{font-size:24px;letter-spacing:-.025em;margin:20px 0 8px}
+  .rule-card p{color:var(--ink-3);margin:0;font-size:16px}
+  @media (max-width:880px){.rules{grid-template-columns:1fr}}
+
+  footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--ink-4);font-size:12px}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+  /* ---------- modal ---------- */
+  .modal{position:fixed;inset:0;z-index:100;display:grid;place-items:center;padding:28px;visibility:hidden;opacity:0;transition:opacity .35s var(--ease),visibility 0s .35s}
+  .modal.open{visibility:visible;opacity:1;transition:opacity .35s var(--ease)}
+  .modal .scrim{position:absolute;inset:0;background:rgba(250,250,252,.82);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%)}
+  .modal .sheet{position:relative;display:flex;flex-direction:column;align-items:center;gap:18px;transform:scale(.96);transition:transform .45s var(--ease)}
+  .modal.open .sheet{transform:none}
+  .modal .stage{position:relative;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.14);border-radius:6px}
+  .modal .stage iframe{position:absolute;top:0;left:0;border:0;transform-origin:0 0}
+  .modal .bar{display:flex;align-items:center;gap:16px;font-size:15px}
+  .modal .bar b{font-weight:600}
+  .modal .bar span{color:var(--ink-3);font-family:var(--mono);font-size:13px}
+  .modal .close{position:fixed;top:20px;right:20px;width:40px;height:40px;border-radius:50%;border:0;background:rgba(0,0,0,.07);cursor:pointer;font-size:20px;line-height:1;display:grid;place-items:center;z-index:2}
+  .modal .close:hover{background:rgba(0,0,0,.12)}
+
+  .toast{position:fixed;left:50%;bottom:32px;transform:translate(-50%,20px);opacity:0;z-index:200;background:rgba(29,29,31,.92);color:#fff;font-size:14px;padding:12px 20px;border-radius:980px;transition:all .35s var(--ease);pointer-events:none;backdrop-filter:blur(10px)}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+
+  /* reveal */
+  .reveal{opacity:0;transform:translateY(28px);transition:opacity 1s var(--ease),transform 1s var(--ease)}
+  .reveal.in{opacity:1;transform:none}
+  @media (prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    .reveal{opacity:1;transform:none;transition:none}
+    *{transition-duration:0s!important}
+  }
+</style>
+</head>
+<body>
+
+<nav class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top">Weeb<b>Art</b>Bench</a>
+    <ul>
+      <li><a href="#challenges">Challenges</a></li>
+      <li><a href="#results">Results</a></li>
+      <li><a href="#rules">Rules</a></li>
+      <li><a class="pill" href="#challenges">Get the prompts</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <p class="eyebrow reveal">An AI art benchmark</p>
+    <h1 class="reveal">Weeb<span>Art</span>Bench.</h1>
+    <p class="lede reveal">Three prompts. Zero libraries. Every model writes its own renderer from a blank HTML file, and we put the results side by side.</p>
+    <div class="cta reveal">
+      <a class="btn primary" href="#challenges">See the challenges</a>
+      <a class="btn ghost" href="#results">View results ›</a>
+    </div>
+    <div class="stats reveal">
+      <div class="stat"><div class="n">3</div><div class="l">challenges per model</div></div>
+      <div class="stat"><div class="n">0</div><div class="l">libraries allowed</div></div>
+      <div class="stat"><div class="n">1</div><div class="l">HTML file per answer</div></div>
+    </div>
+  </div>
+</header>
+
+<section class="block" id="challenges" style="background:var(--soft)">
+  <div class="wrap">
+    <div class="head reveal">
+      <h2>The challenges.</h2>
+      <p>Each prompt fixes the exact iframe size and background colour, so every render blends into this page as if it were transparent.</p>
+    </div>
+    <div class="challenges" id="challengeList"></div>
+  </div>
+</section>
+
+<section class="block" id="results">
+  <div class="wrap">
+    <div class="head reveal">
+      <h2>Results.</h2>
+      <p>Every model's output, live, in the exact frame it was asked to fill. Click any render to view it at full size.</p>
+    </div>
+    <div class="seg-wrap reveal">
+      <div class="seg" role="tablist" id="seg"><div class="thumb" id="segThumb"></div></div>
+      <div class="seg-meta" id="segMeta"></div>
+    </div>
+    <div id="resultsBody"></div>
+  </div>
+</section>
+
+<section class="block" id="rules">
+  <div class="wrap">
+    <div class="head reveal">
+      <h2>The rules.</h2>
+      <p>Simple enough to fit on one card. Hard enough that most models fall apart.</p>
+    </div>
+    <div class="rules">
+      <div class="rule-card reveal">
+        <div class="ico">⌘</div>
+        <h3>Vanilla only.</h3>
+        <p>Plain HTML, CSS and JavaScript in one file. No three.js, no CDNs, no images, no fonts. The 3D challenges require a renderer built from scratch.</p>
+      </div>
+      <div class="rule-card reveal">
+        <div class="ico">◐</div>
+        <h3>Pixel-exact frame.</h3>
+        <p>Each prompt states the iframe size and the exact background colour. A correct answer disappears into the page and leaves only the subject.</p>
+      </div>
+      <div class="rule-card reveal">
+        <div class="ico">✦</div>
+        <h3>One shot.</h3>
+        <p>Each model gets the prompt as written, once, with no follow-ups or hand edits. What it returns is what we show.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>WeebArtBench</span>
+    <span>All subjects are adult characters. Renders are generated entirely by the models listed.</span>
+  </div>
+</footer>
+
+<div class="modal" id="modal" aria-hidden="true">
+  <div class="scrim" data-close></div>
+  <button class="close" data-close aria-label="Close">×</button>
+  <div class="sheet">
+    <div class="stage" id="modalStage"></div>
+    <div class="bar"><b id="modalTitle"></b><span id="modalMeta"></span><a id="modalOpen" target="_blank" rel="noopener">Open in new tab ↗</a></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="challenges.js"></script>
+<script src="results.js"></script>
+<script>
+(() => {
+  const C = window.WAB_CHALLENGES;
+  const R = (window.WAB_RESULTS || []).filter(Boolean);
+  const $ = (s, el = document) => el.querySelector(s);
+  const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+
+  /* ---------- toast + clipboard ---------- */
+  const toast = $("#toast"); let tt;
+  function say(msg){ toast.textContent = msg; toast.classList.add("show"); clearTimeout(tt); tt = setTimeout(() => toast.classList.remove("show"), 1800); }
+  async function copy(text, msg){
+    try { await navigator.clipboard.writeText(text); }
+    catch { const t = document.createElement("textarea"); t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+            document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove(); }
+    say(msg);
+  }
+
+  /* ---------- crop labels per challenge ---------- */
+  const crops = {
+    legs:   ["Waist", "Above the feet"],
+    chest:    ["Neck", "Stomach"],
+    portrait: ["Top of head", "Shoulders"],
+  };
+
+  /* ---------- challenge cards ---------- */
+  const list = $("#challengeList");
+  C.forEach((c, i) => {
+    const prompt = window.WAB_buildPrompt(c);
+    const [top, bot] = crops[c.id] || ["", ""];
+    const el = document.createElement("article");
+    el.className = "ch reveal" + (i % 2 ? " flip" : "");
+    el.id = "ch-" + c.id;
+    el.innerHTML = `
+      <div class="ch-info">
+        <div class="ch-num">CHALLENGE ${esc(c.num)} / 0${C.length}</div>
+        <div class="ch-kicker"><i></i>${esc(c.kicker)}</div>
+        <h3>${esc(c.title)}</h3>
+        <p class="sum">${esc(c.summary)}</p>
+        <div class="specs">
+          <div class="spec"><div class="k">Iframe size</div><div class="v">${c.width} × ${c.height} px</div></div>
+          <div class="spec"><div class="k">Aspect ratio</div><div class="v">${esc(c.ratio)}</div></div>
+          <div class="spec"><div class="k">Background · ${esc(c.bgName)}</div>
+            <div class="v"><span class="swatch" style="background:${c.bg}"></span><code>${esc(c.bg)}</code>
+            <button class="copy-mini" data-copy-bg="${esc(c.bg)}">Copy</button></div></div>
+          <div class="spec"><div class="k">Renderer</div><div class="v">${c.mode === "3D" ? "Hand-built 3D" : "2D canvas / SVG / CSS"}</div></div>
+        </div>
+        <div class="ch-actions">
+          <button class="btn primary" data-copy-prompt>Copy prompt</button>
+          <button class="btn ghost" data-toggle aria-expanded="false">Read prompt</button>
+        </div>
+      </div>
+      <div class="ch-stage" style="background:${c.bg}">
+        <div class="frame" style="aspect-ratio:${c.width}/${c.height};max-width:calc(560px * ${c.width} / ${c.height})">
+          <div class="outline"></div>
+          <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+          <div class="rule w">${c.width}px</div>
+          <div class="rule h">${c.height}px</div>
+          <div class="crop top">${esc(top)}</div>
+          <div class="dim"><b>${esc(c.ratio)}</b><span>${esc(c.bg)}</span></div>
+          <div class="crop bot">${esc(bot)}</div>
+        </div>
+      </div>
+      <div class="prompt"><div><div class="prompt-inner">
+        <div class="prompt-bar"><h4>Full prompt, exactly as sent to each model</h4>
+          <button class="copy-mini" data-copy-prompt>Copy</button></div>
+        <pre>${esc(prompt)}</pre>
+      </div></div></div>`;
+    el.querySelectorAll("[data-copy-prompt]").forEach(b => b.addEventListener("click", () => copy(prompt, `Challenge ${c.num} prompt copied`)));
+    el.querySelector("[data-copy-bg]").addEventListener("click", () => copy(c.bg, `${c.bg} copied`));
+    const tg = el.querySelector("[data-toggle]"), dr = el.querySelector(".prompt");
+    tg.addEventListener("click", () => {
+      const open = dr.classList.toggle("open");
+      tg.setAttribute("aria-expanded", open);
+      tg.textContent = open ? "Hide prompt" : "Read prompt";
+    });
+    list.appendChild(el);
+  });
+
+  /* ---------- results ---------- */
+  const seg = $("#seg"), thumb = $("#segThumb"), meta = $("#segMeta"), body = $("#resultsBody"), resultsSec = $("#results");
+  const fileFor = (m, c) => (m.files && c.id in m.files) ? m.files[c.id] : (m.files ? null : `results/${m.id}/${c.id}.html`);
+  let active = C[0];
+
+  C.forEach(c => {
+    const b = document.createElement("button");
+    b.setAttribute("role", "tab"); b.dataset.id = c.id; b.textContent = c.title;
+    b.addEventListener("click", () => select(c));
+    seg.appendChild(b);
+  });
+
+  function moveThumb(){
+    const b = seg.querySelector(`[data-id="${active.id}"]`);
+    thumb.style.left = b.offsetLeft + "px"; thumb.style.width = b.offsetWidth + "px";
+  }
+
+  const fits = [];
+  function fit(view, frame, w){
+    const s = view.clientWidth / w;
+    frame.style.transform = `scale(${s})`;
+  }
+  const ro = new ResizeObserver(es => es.forEach(e => { const f = fits.find(x => x.view === e.target); if (f) fit(f.view, f.frame, f.w); }));
+
+  function select(c){
+    active = c;
+    seg.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", b.dataset.id === c.id));
+    moveThumb();
+    resultsSec.style.backgroundColor = c.bg;
+    meta.innerHTML = `<span class="swatch" style="background:${c.bg};width:14px;height:14px;border-radius:4px"></span>${c.width} × ${c.height} · ${esc(c.ratio)} · ${esc(c.bg)}`;
+    render();
+  }
+
+  function render(){
+    fits.length = 0; ro.disconnect();
+    const c = active;
+    if (!R.length){
+      body.innerHTML = `<div class="empty">
+        <h3>No results yet.</h3>
+        <p>Run the three prompts on a model, save each answer as an HTML file, and register the model in <code>results.js</code>.</p>
+        <pre>results/
+  claude-opus-5-5/
+    legs.html
+    chest.html
+    portrait.html
+
+// results.js
+window.WAB_RESULTS = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5",
+    lab: "Anthropic", date: "2026-12-10" },
+];</pre></div>`;
+      return;
+    }
+    const grid = document.createElement("div"); grid.className = "grid";
+    R.forEach(m => {
+      const src = fileFor(m, c);
+      const card = document.createElement("button");
+      card.className = "card"; card.type = "button";
+      card.innerHTML = `<div class="view" style="aspect-ratio:${c.width}/${c.height}"></div>
+        <div class="cap"><b>${esc(m.name || m.id)}</b><span>${esc(m.lab || "")}${m.date ? " · " + esc(m.date) : ""}</span></div>`;
+      const view = card.querySelector(".view");
+      if (src){
+        const f = document.createElement("iframe");
+        f.src = src; f.width = c.width; f.height = c.height; f.loading = "lazy";
+        f.title = `${m.name || m.id} — ${c.title}`;
+        f.setAttribute("sandbox", "allow-scripts");
+        f.setAttribute("scrolling", "no");
+        view.appendChild(f);
+        fits.push({ view, frame: f, w: c.width });
+        card.addEventListener("click", () => openModal(m, c, src));
+      } else {
+        view.innerHTML = `<div class="missing">No submission</div>`;
+        card.style.cursor = "default"; card.disabled = true;
+      }
+      grid.appendChild(card);
+    });
+    body.replaceChildren(grid);
+    fits.forEach(f => { fit(f.view, f.frame, f.w); ro.observe(f.view); });
+  }
+
+  /* ---------- modal ---------- */
+  const modal = $("#modal"), stage = $("#modalStage");
+  let modalSize = null;
+  function sizeModal(){
+    if (!modalSize) return;
+    const { w, h, frame } = modalSize;
+    const s = Math.min(1, (innerWidth - 56) / w, (innerHeight - 130) / h);
+    stage.style.width = w * s + "px"; stage.style.height = h * s + "px";
+    frame.style.transform = `scale(${s})`;
+  }
+  function openModal(m, c, src){
+    const f = document.createElement("iframe");
+    f.src = src; f.width = c.width; f.height = c.height;
+    f.setAttribute("sandbox", "allow-scripts"); f.title = `${m.name || m.id} — ${c.title}`;
+    stage.replaceChildren(f); stage.style.background = c.bg;
+    modalSize = { w: c.width, h: c.height, frame: f }; sizeModal();
+    $("#modalTitle").textContent = m.name || m.id;
+    $("#modalMeta").textContent = `${c.title} · ${c.width}×${c.height}`;
+    $("#modalOpen").href = src;
+    modal.querySelector(".scrim").style.background = c.bg + "e6";
+    modal.classList.add("open"); modal.setAttribute("aria-hidden", "false");
+    document.body.style.overflow = "hidden";
+  }
+  function closeModal(){
+    modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true");
+    document.body.style.overflow = "";
+    setTimeout(() => { if (!modal.classList.contains("open")) { stage.replaceChildren(); modalSize = null; } }, 400);
+  }
+  modal.addEventListener("click", e => { if (e.target.closest("[data-close]")) closeModal(); });
+  addEventListener("keydown", e => { if (e.key === "Escape" && modal.classList.contains("open")) closeModal(); });
+  addEventListener("resize", () => { sizeModal(); moveThumb(); });
+
+  /* ---------- nav + reveal ---------- */
+  const nav = $("#nav");
+  addEventListener("scroll", () => nav.classList.toggle("scrolled", scrollY > 8), { passive: true });
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting){ e.target.classList.add("in"); io.unobserve(e.target); } }), { rootMargin: "0px 0px -8% 0px" });
+  document.querySelectorAll(".reveal").forEach((el, i) => { el.style.transitionDelay = (el.closest(".hero") ? i * 70 : 0) + "ms"; io.observe(el); });
+
+  select(C[0]);
+  document.fonts && document.fonts.ready.then(moveThumb);
+})();
+</script>
+</body>
+</html>

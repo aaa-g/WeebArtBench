@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legs &amp; Stockings</title>
+<style>
+html,body,canvas{width:100%;height:100%;margin:0;overflow:hidden;display:block;background:#F5F5F7}
+</style>
+</head>
+<body><canvas aria-label="A pleated plum skirt and sheer black stockings, rendered in three dimensions"></canvas>
+<script>
+'use strict';
+const canvas=document.querySelector('canvas');
+const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:true});
+const vertex=`#version 300 es
+precision highp float;
+in vec3 position,normal,detail;
+uniform vec3 eye,right,up,forward;
+uniform vec2 scale;
+out vec3 p,n,d;
+void main(){
+ p=position;n=normal;d=detail;
+ vec3 v=p-eye;
+ float z=dot(v,forward);
+ gl_Position=vec4(dot(v,right)*scale.x,dot(v,up)*scale.y,1.333333*z-116.6667,z);
+}`;
+const fragment=`#version 300 es
+precision highp float;
+in vec3 p,n,d;
+uniform vec3 eye;
+uniform int material;
+out vec4 color;
+const float tau=6.2831853;
+float line(float x,float width){
+ float g=abs(fract(x+.5)-.5),w=max(.0001,fwidth(x)*.55);
+ return 1.-smoothstep(width-w,width+w,g);
+}
+float wave(float x){return sin(x*tau)*exp(-2.*fwidth(x)*fwidth(x));}
+void main(){
+ vec3 N=normalize(n),V=normalize(eye-p);
+ vec3 L=normalize(vec3(-.66,.78,.92)),F=normalize(vec3(.74,.19,.61));
+ float nv=clamp(abs(dot(N,V)),0.,1.),edge=1.-nv;
+ float key=dot(N,L),wrap=clamp(.56+.44*key,0.,1.);
+ float fill=max(0.,dot(N,F)),rim=pow(edge,3.)*(.35+.65*fill);
+ float spec=max(0.,dot(N,normalize(L+V)));
+ vec3 c;
+ if(material==0){
+  float h=p.y, top=d.y;
+  float skinLight=.62+.4*wrap+.045*fill;
+  vec3 skin=mix(vec3(.85,.57,.49),vec3(1.,.844,.764),wrap)*skinLight;
+  skin+=vec3(.04,.013,.008)*exp(-pow((h-46.)/4.8,2.));
+  float trans=exp(-.78/max(.17,pow(nv,.70)));
+  vec3 nylon=mix(vec3(.062,.056,.073),skin,trans);
+  float shine=.024*exp(-pow((nv-.59)/.20,2.))*wrap+pow(spec,10.)*.095+pow(spec,55.)*.023;
+  nylon+=vec3(.90,.90,1.)*(shine+rim*.08);
+  nylon+=.004*wave(h*6.+d.x*80.)*wave(d.x*150.-h*3.);
+  float welt=smoothstep(top-2.88,top-2.78,h);
+  vec3 band=vec3(.077,.066,.082)*(.66+.43*wrap)+skin*.09*nv;
+  band+=.013*wave((h-top)*5.)+.016*line((h-top+.25)/2.32,.055);
+  band+=.045*pow(spec,28.);
+  c=mix(mix(nylon,band,welt),skin,smoothstep(top-.052,top+.052,h));
+  float inner=smoothstep(.23,.94,-N.x*d.z);
+  c*=1.-.22*inner*smoothstep(53.,76.,h);
+  c*=1.-.18*exp(-max(0.,77.8-h)*.35);
+ }else if(material==1){
+  float u=d.x*21.,v=d.y*5.;
+  vec3 cloth=mix(vec3(.238,.128,.176),vec3(.310,.179,.222),.5+.5*cos(tau*u));
+  cloth*=.91+.09*cos(tau*v);
+  cloth=mix(cloth,vec3(.12,.091,.127),.45*(line(u+.24,.085)+line(v+.27,.085))*.5);
+  float pin=max(line(u,.012),line(v,.017));
+  cloth=mix(cloth,vec3(.66,.447,.407),.44*pin);
+  cloth+=.028*max(line(u-.075,.012),line(v-.075,.014));
+  cloth+=.006*wave(d.x*440.)*wave(p.y*4.);
+  c=cloth*(.56+.54*wrap+.09*fill)*(.80+.20*d.z)+.045*pow(spec,19.);
+  c+=vec3(.042,.023,.028)*line((d.y-.974)*.6,.0016);
+ }else if(material==2){
+  c=vec3(.171,.091,.115)*(.61+.52*wrap)+.052*pow(spec,24.);
+  c+=.052*max(line((d.y-.13)*.6,.012),line((d.y-.87)*.6,.012))*smoothstep(-.3,.25,wave(d.x*110.));
+ }else if(material==3){
+  c=vec3(.76,.56,.33)*(.50+.63*wrap)+vec3(.46,.38,.21)*pow(spec,12.)+.10*rim;
+ }else if(material==4){
+  c=vec3(.92,.857,.790)*(.80+.22*wrap)+.012*wave(d.x*145.);
+ }else{c=vec3(.098,.061,.084)*(.72+.33*wrap);}
+ color=vec4(c,1.);
+}`;
+function compile(type,source){
+ const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);
+ if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+ return s;
+}
+const prog=gl.createProgram();
+gl.attachShader(prog,compile(gl.VERTEX_SHADER,vertex));gl.attachShader(prog,compile(gl.FRAGMENT_SHADER,fragment));gl.linkProgram(prog);
+if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+const uni={};
+for(const k of ['eye','right','up','forward','scale','material'])uni[k]=gl.getUniformLocation(prog,k);
+const tau=2*Math.PI,{sin,cos,exp}=Math;
+const sub=(a,b)=>a.map((x,i)=>x-b[i]);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>a.map(x=>x/(Math.hypot(...a)||1));
+const meshes=[];
+function surface(nx,ny,kind,fn,flip=1){
+ const verts=[],indices=[];
+ for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
+  const u=i/nx,v=j/ny,e=.00015;
+  const du=sub(fn(u+e,v),fn(u-e,v)),dv=sub(fn(u,v+e),fn(u,v-e));
+  const N=norm(cross(du,dv)).map(x=>x*flip),q=fn(u,v);
+  verts.push(...q.slice(0,3),...N,...q.slice(3));
+  if(i<nx&&j<ny){const k=j*(nx+1)+i;indices.push(k,k+1,k+nx+1,k+1,k+nx+2,k+nx+1);}
+ }
+ const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+ const vb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
+ ['position','normal','detail'].forEach((name,i)=>{const a=gl.getAttribLocation(prog,name);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,36,i*12);});
+ gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);
+ meshes.push({vao,kind,count:indices.length});
+}
+// Horizontal anatomical sections in centimetres. Slopes interpolate continuously between landmarks.
+const profile=[
+ [-3,3.45,4.4],[3,2.98,3.78],[7,2.72,3.28],[10,2.61,3.04],[14,2.93,3.38],
+ [21,3.84,4.18],[28,5.12,5.4],[32,5.49,5.66],[36,5.12,5.16],
+ [40,4.40,4.45],[43,4.30,4.25],[46,4.67,4.62],[49,4.97,4.86],
+ [54,5.48,5.62],[62,6.97,7.13],[69,7.83,8.17],[76,8.43,9.1],[82,8.71,9.55],[89,8.91,9.43]];
+function section(h,k){
+ let i=0;while(i<profile.length-2&&profile[i+1][0]<h)i++;
+ const a=profile[i],b=profile[i+1],prev=profile[Math.max(0,i-1)],next=profile[Math.min(profile.length-1,i+2)];
+ const width=b[0]-a[0],t=(h-a[0])/width;
+ return (1+2*t)*(1-t)**2*a[k]+t*(1-t)**2*width*(b[k]-prev[k])/(b[0]-prev[0])
+ +(3-2*t)*t*t*b[k]+(t-1)*t*t*width*(next[k]-a[k])/(next[0]-a[0]);
+}
+const G=x=>exp(-x*x),S=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x);};
+for(const side of [-1,1]){
+ surface(112,212,0,(u,v)=>{
+  const a=u*tau,h=-2+90*v,front=cos(a),out=sin(a)*side;
+  const relaxed=side===1,lower=S((48-h)/43),upper=S((h-45)/41);
+  const x=relaxed?5.05+8.6*lower+3.3*upper:-7.85+.75*lower-1.18*upper;
+  const z=relaxed?5.2-11.2*lower-5.6*upper:-1.6+1.8*G((h-46)/9);
+  const top=72.3+.53*out+.24*front+(relaxed?-.55:.65);
+  const squeeze=1-.026*G((h-top+1.2)/1.48)+.011*G((h-top-.87)/.97);
+  const pos=(x)=>Math.max(0,x);
+  const calf=.64*G((h-33+2.1*out)/5.4)*(-.65+pos(-front));
+  const ankle=.56*G((h-7.1+.8*out)/1.45)*out*out;
+  const medialis=.78*G((h-49.6)/3.3)*pos(-out)*pos(front+.62);
+  const patella=1.05*G((h-45.6)/2.62)*pos(front)**5+.26*G((h-40.5)/2.8)*pos(front)**6;
+  const shin=.30*G((h-29)/11)*pos(front)**8;
+  return [x+(section(h,1)*squeeze+calf+ankle+medialis)*sin(a)+side*.41*G((h-30)/7),
+   h,z+(section(h,2)*squeeze+patella+shin+medialis)*front-.94*G((h-30)/8),u,top,side];
+ });
+}
+const cx=-.9;
+function garment(u,v){
+ const a=u*tau,s=Math.max(0,Math.min(1,v)),flare=S(s);
+ const phase=19*a+.53*sin(3*a)+.32*sin(a)+(.33*sin(a-.55)-.42)*s;
+ const pleat=(Math.atan(2.4*sin(phase)+.65*sin(2*phase-.7))/1.23);
+ const depth=(.16+1.42*s**1.18)*pleat;
+ const rx=14.5+7.9*s+2.05*sin(Math.PI*s),rz=10.8+5.3*s+1.27*sin(Math.PI*s);
+ return [cx+(rx+depth)*sin(a),100.9-23.5*v+.77*sin(a-.22)+flare*(.64*sin(3*a+.7)+.47*pleat), (rz+depth)*cos(a),u,v,.5+.5*pleat];
+}
+surface(494,48,1,garment,-1);
+surface(494,3,5,(u,v)=>{const q=garment(u,1);q[0]-=.26*v*sin(tau*u);q[2]-=.26*v*cos(tau*u);q[1]+=.10*v;return q;});
+surface(494,10,5,(u,v)=>{const q=garment(u,.83+.17*v);q[0]-=.26*sin(tau*u);q[2]-=.26*cos(tau*u);q[1]+=.1;return q;});
+function waist(u,v){
+ const a=tau*u;
+ return [cx+(14.83+2.07*v+.16*sin(Math.PI*v))*sin(a),101.1-2.92*v+.77*sin(a-.22),(11.12+1.45*v+.17*sin(Math.PI*v))*cos(a),u,v,1];
+}
+surface(180,14,2,waist,-1);
+surface(176,36,4,(u,v)=>{
+ const a=tau*u,r=.42*sin(15*a+1.4*v)*(.4+.6*v)+.27*sin(8*a-v);
+ return [cx+(14.22+2.3*v+r)*sin(a),100.65+12*v+.77*sin(a-.22),(10.81+2*v+r)*cos(a),u,v,1];
+});
+for(const ang of [-.172,.17,.37,-.37]){
+ surface(12,16,1,(u,v)=>{const a=ang+(u-.5)*.015,q=waist(a,-.07+1.17*v),lift=.16+.13*sin(Math.PI*v);
+ q[0]+=lift*sin(a*tau);q[2]+=lift*cos(a*tau);return q;},-1);
+}
+// Bent brass wire around a rounded rectangular belt buckle.
+function buckle(u){
+ const a=tau*u,c=cos(a),s=sin(a);
+ return [Math.sign(c)*Math.abs(c)**.43*2.15,Math.sign(s)*Math.abs(s)**.43*1.40];
+}
+surface(100,14,3,(u,v)=>{
+ const [x,y]=buckle(u),b=buckle(u+.0001),N=norm([b[1]-y,x-b[0],0]),a=v*tau;
+ return [cx+x+.19*N[0]*cos(a),99.56+y+.055*x+.19*N[1]*cos(a),12.71-.40*y+.19*sin(a),u,v,1];
+});
+const clear=245/255;
+gl.clearColor(clear,clear,247/255,1);gl.enable(gl.DEPTH_TEST);
+function frame(ms){
+ const width=canvas.clientWidth,height=canvas.clientHeight,ratio=Math.min(2,devicePixelRatio||1);
+ const w=Math.max(1,Math.round(width*ratio)),h=Math.max(1,Math.round(height*ratio));
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+ gl.viewport(0,0,w,h);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ const t=ms*.00029,yaw=.136+.011*sin(t),eye=[256*sin(yaw),55.7+.31*cos(t),256*cos(yaw)];
+ const forward=norm(sub([-.5,55.35,0],eye)),right=norm(cross(forward,[0,1,0])),up=cross(right,forward);
+ gl.uniform3fv(uni.eye,eye);gl.uniform3fv(uni.forward,forward);gl.uniform3fv(uni.right,right);gl.uniform3fv(uni.up,up);
+ const zoom=Math.min(5.17,8.15*w/h);
+ gl.uniform2f(uni.scale,zoom*h/w,zoom);
+ for(const m of meshes){gl.bindVertexArray(m.vao);gl.uniform1i(uni.material,m.kind);gl.drawElements(gl.TRIANGLES,m.count,gl.UNSIGNED_SHORT,0);}
+ requestAnimationFrame(frame);
+}
+frame(0);
+</script></body></html>
+

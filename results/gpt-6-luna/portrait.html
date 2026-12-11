@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title></title>
+<style>
+:root{background:#FAF7F2}*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#FAF7F2}body{display:grid;place-items:center}canvas{display:block;width:min(100vw,80vh);height:min(125vw,100vh);max-width:100vw;max-height:100vh;background:#FAF7F2}
+</style>
+</head>
+<body>
+<canvas id="portrait" aria-label="Anime portrait"></canvas>
+<script>
+(()=>{
+'use strict';
+const canvas=document.getElementById('portrait'),ctx=canvas.getContext('2d',{alpha:false});
+const W=720,H=900,BG='#FAF7F2';
+let dpr=1;
+function resize(){
+ const r=canvas.getBoundingClientRect(); dpr=Math.min(devicePixelRatio||1,2);
+ canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);
+ ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);draw();
+}
+function path(points,fill,stroke='#49323C',lw=3,close=true){
+ ctx.beginPath();points(ctx);if(close)ctx.closePath();
+ if(fill){ctx.fillStyle=fill;ctx.fill()}
+ if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw;ctx.lineJoin='round';ctx.lineCap='round';ctx.stroke()}
+}
+function curve(d,fill,stroke='#49323C',lw=3){
+ ctx.beginPath();ctx.moveTo(d[0],d[1]);for(let i=2;i<d.length;i+=6)ctx.bezierCurveTo(d[i],d[i+1],d[i+2],d[i+3],d[i+4],d[i+5]);
+ if(fill){ctx.closePath();ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw;ctx.lineCap='round';ctx.lineJoin='round';ctx.stroke()}
+}
+function ell(x,y,rx,ry,fill,stroke=null,lw=1){
+ ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);ctx.fillStyle=fill;ctx.fill();if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=lw;ctx.stroke()}
+}
+function lin(d,color,width=2){ctx.beginPath();ctx.moveTo(d[0],d[1]);for(let i=2;i<d.length;i+=2)ctx.lineTo(d[i],d[i+1]);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineCap='round';ctx.lineJoin='round';ctx.stroke()}
+function grad(x0,y0,x1,y1,stops){const g=ctx.createLinearGradient(x0,y0,x1,y1);for(const s of stops)g.addColorStop(s[0],s[1]);return g}
+function draw(){
+ ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);ctx.fillStyle=BG;ctx.fillRect(0,0,W,H);
+ // airy decorative shapes kept well within the field
+ ell(118,246,5,5,'#E8A88F');ell(602,306,4,4,'#E8A88F');ell(115,554,3,3,'#D9A8A0');ell(606,540,5,5,'#D9A8A0');
+ // neck behind shoulders
+ curve([299,604,304,652,296,685,270,704,344,736,426,702,401,680,392,645,398,603],'#EFC2AE','#533A42',4);
+ // clothing and shoulders
+ curve([282,680,240,688,201,714,168,766,140,839,133,900,588,900,575,834,548,770,514,720,467,690,416,680,397,714,358,730,319,714],'#354B60','#293945',5);
+ curve([282,683,300,731,358,758,419,731,438,685,405,674,371,706,340,707,309,685],'#FAF7F2','#49323C',3);
+ curve([282,684,300,736,354,760,416,737,437,686,417,690,402,727,359,744,317,727,300,691],'#D6A78E','#49323C',2);
+ // garment collar seam and tailoring
+ curve([176,781,230,762,272,765,314,801,358,823,404,801,446,765,490,762,544,784],'',' #263A4B',3);
+ lin([145,858,230,835,282,845],'#64798A',2);lin([575,858,492,835,440,845],'#64798A',2);
+ // back hair mass, warm dark auburn
+ const hair=grad(240,100,504,688,[[0,'#603344'],[.27,'#9B4E51'],[.55,'#713847'],[.82,'#482D3A'],[1,'#382B38']]);
+ curve([251,248,216,200,211,149,244,105,280,76,329,59,382,66,439,51,491,83,520,126,552,165,540,214,526,263,557,323,554,417,533,493,515,574,488,636,447,687,433,619,419,568,417,498,426,433,399,390,360,366,330,392,303,451,296,514,276,575,256,631,227,675,197,638,180,598,180,530,187,462,161,400,166,337,185,289,207,266,229,253],hair,'#482E3C',5);
+ // inner hair lights
+ curve([236,169,264,105,312,83,349,88,312,125,287,177,278,239,255,307,231,351,228,285,214,222],'#B96260','#6D3745',2);
+ curve([455,90,501,115,526,166,518,228,499,288,504,344,494,401,481,449,472,407,475,343,458,298,478,240,478,175],'#A85659','#6B3546',2);
+ // ears
+ ell(216,391,26,39,'#F1C3B0','#533B43',3);ell(503,391,26,39,'#F1C3B0','#533B43',3);
+ curve([211,373,198,383,201,401,216,409,221,393,211,390,209,382],'',' #B57876',2);
+ curve([506,374,519,384,516,401,502,410,497,394,507,390,509,383],'',' #B57876',2);
+ ell(216,425,5,8,'#D8A078');ell(503,425,5,8,'#D8A078');
+ // face silhouette
+ const skin=grad(240,235,478,620,[[0,'#FFE0C9'],[.48,'#F8CFB8'],[1,'#E6AA9E']]);
+ curve([232,252,266,205,309,183,358,183,412,183,455,207,482,252,498,309,497,376,483,439,468,495,444,545,410,580,382,604,357,615,331,604,299,582,268,545,246,496,229,439,216,379,214,320,218,281,232,252],skin,'#563B43',4);
+ // face light on center
+ const sheen=grad(276,227,422,535,[[0,'rgba(255,245,224,.58)'],[1,'rgba(255,245,224,0)']]);
+ ell(355,395,99,188,sheen);
+ // blush
+ ell(271,451,31,13,'rgba(228,124,126,.20)');ell(442,451,31,13,'rgba(228,124,126,.20)');
+ // nose soft structure
+ lin([359,394,353,423,361,429],'#C98F87',2);lin([353,430,361,432],'#B97C7A',1.5);
+ ell(362,424,2.2,1.5,'#B97C7A');
+ // mouth
+ curve([334,467,346,460,358,463,368,462,382,469,369,481,355,484,342,479],'#B75F69','#71414A',2);
+ curve([342,469,352,470,360,468,373,470,362,475,352,475],'#F9DDD0',null,0);
+ lin([350,492,362,495,371,492],'#CC8C86',1.6);
+ // brows
+ curve([267,333,281,320,301,317,326,328],'',' #55353D',5);curve([393,328,417,317,440,320,454,333],'',' #55353D',5);
+ // eye sockets/eyelids
+ ell(299,371,49,36,'rgba(194,117,112,.12)');ell(421,371,49,36,'rgba(194,117,112,.12)');
+ // eyes white almond
+ curve([252,374,265,351,286,341,307,345,332,360,338,372,324,389,304,397,281,395,263,386,252,374],'#FFFCF7','#4A303B',3);
+ curve([382,372,394,359,417,345,437,342,458,352,470,373,459,385,441,395,418,397,396,388,382,372],'#FFFCF7','#4A303B',3);
+ // iris gradients
+ const iris=grad(0,347,0,397,[[0,'#87D1CB'],[.32,'#319A9E'],[.67,'#1B6678'],[1,'#153B55']]);
+ ell(297,372,19,26,iris,'#245565',2);ell(423,372,19,26,iris,'#245565',2);
+ // iris radial strokes
+ for(let cx of [297,423]){for(let i=0;i<12;i++){let a=i*Math.PI/6;lin([cx+Math.cos(a)*13,372+Math.sin(a)*18,cx+Math.cos(a)*17,372+Math.sin(a)*23],'rgba(213,244,223,.58)',1)}}
+ ell(298,376,9,14,'#142E45');ell(424,376,9,14,'#142E45');
+ ell(290,360,6,7,'#FFFFFF');ell(416,360,6,7,'#FFFFFF');ell(304,382,3,3,'#F6E5C8');ell(431,382,3,3,'#F6E5C8');
+ // strong upper lashes and lower lash line
+ curve([252,374,264,352,285,340,307,343,327,355,338,372],'',' #412B37',5);
+ curve([382,372,395,355,416,343,438,342,459,352,470,373],'',' #412B37',5);
+ lin([258,365,250,355],'#412B37',3);lin([267,354,261,345],'#412B37',2.5);lin([326,355,332,347],'#412B37',2.5);
+ lin([463,357,469,348],'#412B37',2.5);lin([454,350,459,341],'#412B37',2.5);lin([389,359,383,351],'#412B37',2.5);
+ curve([263,387,281,401,303,405,326,394],'',' #9D6268',2);
+ curve([389,394,411,405,434,402,458,387],'',' #9D6268',2);
+ // lower lash accents
+ lin([278,397,276,403],'#573B45',1.5);lin([314,401,316,406],'#573B45',1.5);lin([404,401,402,406],'#573B45',1.5);lin([441,397,443,403],'#573B45',1.5);
+ // upper forehead fringe: segmented locks, layered bangs
+ curve([222,280,209,239,220,197,251,171,278,150,310,137,334,132,321,155,306,180,303,207,293,235,275,258,251,278],'#783D4A','#482E3C',4);
+ curve([251,272,266,232,267,198,286,165,313,146,343,133,359,130,345,155,335,184,333,211,323,241,302,262,280,280],'#A75156','#482E3C',3);
+ curve([287,271,307,239,311,205,326,174,349,149,377,134,393,130,381,158,375,184,374,215,365,246,346,268,324,284],'#C36A65','#603543',3);
+ curve([326,277,348,247,356,214,371,184,393,162,416,146,431,142,421,169,420,197,416,226,402,253,384,274,360,289],'#9E4B53','#533141',3);
+ curve([363,284,387,260,400,229,418,201,440,182,463,169,478,167,466,193,461,219,453,246,438,270,416,291,391,305],'#7E3B4A','#482E3C',3);
+ curve([404,294,431,276,450,249,468,226,488,211,508,203,518,207,503,232,495,260,480,286,459,309,436,326],'#B45A5D','#56313F',3);
+ // finely drawn tapered hair highlights
+ curve([247,222,259,184,284,161,304,151,289,176,278,207,267,236,252,254],'',' #D68775',2);
+ curve([316,225,321,190,343,160,361,146,348,176,345,208,333,237,318,254],'',' #E89A7B',2);
+ curve([382,233,387,198,405,174,423,162,411,189,407,220,393,249,378,263],'',' #D88675',2);
+ curve([454,244,464,215,483,196,497,190,485,214,479,242,465,264,450,279],'',' #D98978',2);
+ // side locks framing cheek
+ curve([219,286,198,323,196,373,204,421,216,459,230,474,239,450,232,410,230,369,236,329,252,296],'#723846','#492D3A',3);
+ curve([492,283,509,325,510,369,500,421,488,460,475,476,464,451,472,408,474,365,465,326,451,296],'#663443','#492D3A',3);
+ curve([207,315,209,369,215,412,228,448],'',' #C36C68',2);
+ curve([499,313,496,368,489,414,478,449],'',' #C36C68',2);
+ // small ear jewelry
+ ell(216,440,4,4,'#E9C278','#87604D',1);ell(503,440,4,4,'#E9C278','#87604D',1);
+ // subtle sparkle flecks near hair
+ ell(188,296,3,3,'#F2CF95');ell(530,291,3,3,'#F2CF95');
+}
+function frame(){resize()}
+window.addEventListener('resize',frame,{passive:true});
+resize();
+})();
+</script>
+</body>
+</html>

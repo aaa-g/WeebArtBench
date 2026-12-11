@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anime Portrait</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#FAF7F2}
+svg{display:block;width:100%;height:100%;background:#FAF7F2}
+</style>
+</head>
+<body>
+<svg id="s" viewBox="0 0 720 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+(function(){
+const S=document.getElementById('s');
+const P=(x,y)=>(+x).toFixed(1)+','+(+y).toFixed(1);
+const MX=d=>d.replace(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g,(m,x,y)=>P(720-parseFloat(x),parseFloat(y)));
+
+// Tapered lock of hair: root (x0,y0) width w, pointed tip (x1,y1), bend b (positive = bows to the left when pointing down)
+function geo(x0,y0,x1,y1,w,b){
+  const dx=x1-x0,dy=y1-y0,L=Math.hypot(dx,dy),nx=-dy/L,ny=dx/L,h=w/2;
+  const c1=[x0+dx*.35+nx*b,y0+dy*.35+ny*b],c2=[x0+dx*.72+nx*b*.7,y0+dy*.72+ny*b*.7];
+  return {nx,ny,h,c1,c2};
+}
+function lock(x0,y0,x1,y1,w,b){
+  const g=geo(x0,y0,x1,y1,w,b),{nx,ny,h,c1,c2}=g;
+  return 'M'+P(x0-nx*h,y0-ny*h)+'C'+P(c1[0]-nx*h*.85,c1[1]-ny*h*.85)+' '+P(c2[0]-nx*h*.4,c2[1]-ny*h*.4)+' '+P(x1,y1)
+    +'C'+P(c2[0]+nx*h*.4,c2[1]+ny*h*.4)+' '+P(c1[0]+nx*h*.85,c1[1]+ny*h*.85)+' '+P(x0+nx*h,y0+ny*h)+'Z';
+}
+// open outline (both sides, no root seam)
+function lockLine(x0,y0,x1,y1,w,b){
+  const g=geo(x0,y0,x1,y1,w,b),{nx,ny,h,c1,c2}=g;
+  return 'M'+P(x0-nx*h,y0-ny*h)+'C'+P(c1[0]-nx*h*.85,c1[1]-ny*h*.85)+' '+P(c2[0]-nx*h*.4,c2[1]-ny*h*.4)+' '+P(x1,y1)
+    +'C'+P(c2[0]+nx*h*.4,c2[1]+ny*h*.4)+' '+P(c1[0]+nx*h*.85,c1[1]+ny*h*.85)+' '+P(x0+nx*h,y0+ny*h);
+}
+function along(x0,y0,x1,y1,b,f){
+  const dx=x1-x0,dy=y1-y0,L=Math.hypot(dx,dy),nx=-dy/L,ny=dx/L,k=3.2*f*(1-f)*b;
+  return [x0+dx*f+nx*k,y0+dy*f+ny*k];
+}
+function spindle(x0,y0,x1,y1,w,b){
+  const g=geo(x0,y0,x1,y1,w,b),{nx,ny,h,c1,c2}=g;
+  return 'M'+P(x0,y0)+'C'+P(c1[0]-nx*h,c1[1]-ny*h)+' '+P(c2[0]-nx*h*.6,c2[1]-ny*h*.6)+' '+P(x1,y1)
+    +'C'+P(c2[0]+nx*h*.6,c2[1]+ny*h*.6)+' '+P(c1[0]+nx*h,c1[1]+ny*h)+' '+P(x0,y0)+'Z';
+}
+function strands(a,dark,light){
+  const [x0,y0,x1,y1,w,b]=a,g=geo(x0,y0,x1,y1,w,b);let o='';
+  const off=w*.16,t=along(x0+g.nx*off,y0+g.ny*off,x1,y1,b,.8);
+  o+=`<path d="${spindle(x0+g.nx*off,y0+g.ny*off+4,t[0],t[1],w*.09+1.6,b*.75)}" fill="${dark}" opacity=".55"/>`;
+  const off2=-w*.22,t2=along(x0+g.nx*off2,y0+g.ny*off2,x1,y1,b,.55);
+  o+=`<path d="${spindle(x0+g.nx*off2,y0+g.ny*off2+6,t2[0],t2[1],w*.1+1.5,b*.5)}" fill="${light}" opacity=".45"/>`;
+  return o;
+}
+
+const HL='#1b1630', SKL='#6b3634';
+let h='';
+h+=`<defs>
+<radialGradient id="halo" cx="360" cy="430" r="300" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#EDE3EF"/><stop offset=".65" stop-color="#F3ECEF"/><stop offset="1" stop-color="#FAF7F2"/></radialGradient>
+<linearGradient id="hair" gradientUnits="userSpaceOnUse" x1="0" y1="130" x2="0" y2="800"><stop offset="0" stop-color="#5d5598"/><stop offset=".2" stop-color="#3f386c"/><stop offset=".48" stop-color="#2c2751"/><stop offset=".8" stop-color="#262145"/><stop offset="1" stop-color="#3d3672"/></linearGradient>
+<linearGradient id="hairB" gradientUnits="userSpaceOnUse" x1="0" y1="130" x2="0" y2="760"><stop offset="0" stop-color="#2f2953"/><stop offset="1" stop-color="#1a1630"/></linearGradient>
+<linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="220" y1="0" x2="510" y2="0"><stop offset="0" stop-color="#dcd6ff" stop-opacity=".9"/><stop offset=".55" stop-color="#a9a1e6" stop-opacity=".55"/><stop offset="1" stop-color="#8078c0" stop-opacity=".25"/></linearGradient>
+<linearGradient id="iris" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a1006"/><stop offset=".33" stop-color="#6f2f10"/><stop offset=".68" stop-color="#d4862b"/><stop offset="1" stop-color="#ffe49c"/></linearGradient>
+<radialGradient id="glow"><stop offset="0" stop-color="#fff6c0" stop-opacity=".95"/><stop offset="1" stop-color="#ffd27a" stop-opacity="0"/></radialGradient>
+<linearGradient id="scl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a59cc9"/><stop offset=".42" stop-color="#e7e2f3"/><stop offset=".62" stop-color="#ffffff"/></linearGradient>
+<radialGradient id="blush"><stop offset="0" stop-color="#ff8a98" stop-opacity=".6"/><stop offset="1" stop-color="#ff8a98" stop-opacity="0"/></radialGradient>
+<linearGradient id="blazer" gradientUnits="userSpaceOnUse" x1="80" y1="0" x2="640" y2="0"><stop offset="0" stop-color="#4c5479"/><stop offset=".5" stop-color="#343b5c"/><stop offset="1" stop-color="#1f233a"/></linearGradient>
+<linearGradient id="lapel" gradientUnits="userSpaceOnUse" x1="280" y1="0" x2="440" y2="0"><stop offset="0" stop-color="#5a6389"/><stop offset="1" stop-color="#2a3050"/></linearGradient>
+<linearGradient id="shirt" gradientUnits="userSpaceOnUse" x1="0" y1="640" x2="0" y2="900"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e2deec"/></linearGradient>
+<linearGradient id="neck" gradientUnits="userSpaceOnUse" x1="300" y1="0" x2="420" y2="0"><stop offset="0" stop-color="#fde6d8"/><stop offset=".65" stop-color="#f9dccd"/><stop offset="1" stop-color="#efbfae"/></linearGradient>
+</defs>`;
+h+=`<rect width="720" height="900" fill="#FAF7F2"/>`;
+h+=`<circle cx="360" cy="430" r="300" fill="url(#halo)"/>`;
+
+// ---------- BACK HAIR ----------
+const backShape='M362,128 C250,128 188,200 184,320 C182,420 178,520 158,610 C148,660 136,700 150,722 L190,692 L206,734 L240,692 L300,640 L420,640 L480,692 L514,734 L530,692 L570,722 C584,700 572,660 562,610 C542,520 538,420 536,320 C532,200 474,128 362,128Z';
+const backLocks=[[256,200,166,650,70,30],[466,200,562,660,70,-30],[482,280,560,700,58,-20],[240,280,160,690,50,22]];
+h+=`<g transform="translate(360 556) scale(1.14) translate(-360 -556)"><g id="back"><path d="${backShape}" fill="url(#hairB)" stroke="${HL}" stroke-width="2.6" stroke-linejoin="round"/>`;
+h+=`<g id="backSway">`;
+[[300,300,272,640,4,8],[430,300,470,650,4,-10],[452,320,520,640,5,-12],[410,380,430,640,3,-4],[490,330,548,620,6,-14]].forEach((a,i)=>{h+=`<path d="${spindle(...a)}" fill="${i%2?'#0f0c1d':'#4f4888'}" opacity=".6"/>`;});
+backLocks.forEach(a=>{h+=`<path d="${lock(...a)}" fill="url(#hairB)"/><path d="${lockLine(...a)}" fill="none" stroke="${HL}" stroke-width="2.2" stroke-linejoin="round"/>`+strands(a,'#0f0c1d','#4a4380');});
+h+=`</g></g></g>`;
+
+// ---------- BODY ----------
+const neckD='M318,500 C320,560 316,610 306,660 L296,760 L424,760 L414,660 C404,610 400,560 402,500Z';
+const faceD='M238,320 C236,400 252,458 292,506 C316,535 340,556 360,560 C380,556 404,535 428,506 C468,458 484,400 482,320 C482,240 238,240 238,320Z';
+const blazerL='M318,656 C276,674 200,680 150,702 C104,724 86,800 80,960 L366,960 L362,858 L318,700 L330,676Z';
+const lapelL='M330,674 L300,708 L314,722 L297,736 L362,858 L320,702Z';
+const collarL='M314,640 C308,662 298,690 290,714 L336,730 L360,752 L326,676Z';
+h+=`<g transform="translate(0,-46)"><g id="body">`;
+h+=`<clipPath id="neckC"><path d="${neckD}"/></clipPath>`;
+h+=`<path d="${neckD}" fill="url(#neck)"/>`;
+h+=`<g clip-path="url(#neckC)"><path d="${faceD}" transform="translate(6,26)" fill="#eeb3a3"/><path d="M396,500 C394,560 398,610 410,660 L420,760 L392,760 C388,700 384,600 384,520Z" fill="#efbcac" opacity=".8"/></g>`;
+h+=`<path d="M318,520 C320,566 316,612 306,660" fill="none" stroke="${SKL}" stroke-width="1.8" stroke-linecap="round"/><path d="M402,520 C401,566 404,612 414,660" fill="none" stroke="${SKL}" stroke-width="2.4" stroke-linecap="round"/>`;
+h+=`<path d="M320,704 C332,710 344,713 352,714" fill="none" stroke="#d99a8c" stroke-width="1.6" stroke-linecap="round"/><path d="${MX('M320,704 C332,710 344,713 352,714')}" fill="none" stroke="#d99a8c" stroke-width="1.6" stroke-linecap="round"/>`;
+h+=`<path d="M250,690 C286,674 304,664 314,652 L360,748 L406,652 C416,664 434,674 470,690 L470,960 L250,960Z" fill="url(#shirt)" stroke="#4a4560" stroke-width="1.6"/>`;
+h+=`<path d="M360,760 L360,960" stroke="#c9c3d8" stroke-width="1.5"/><circle cx="364" cy="808" r="3" fill="#d8d3e4" stroke="#8a84a0"/><circle cx="364" cy="862" r="3" fill="#d8d3e4" stroke="#8a84a0"/>`;
+[blazerL,MX(blazerL)].forEach(d=>{h+=`<path d="${d}" fill="url(#blazer)" stroke="#141628" stroke-width="2.4" stroke-linejoin="round"/>`;});
+[lapelL,MX(lapelL)].forEach(d=>{h+=`<path d="${d}" fill="url(#lapel)" stroke="#141628" stroke-width="1.8" stroke-linejoin="round"/>`;});
+h+=`<path d="M206,700 C216,760 212,830 200,960" fill="none" stroke="#1a1d33" stroke-width="1.6" opacity=".5"/><path d="M520,702 C508,760 512,830 524,960" fill="none" stroke="#0e1020" stroke-width="1.6" opacity=".6"/>`;
+h+=`<path d="M150,702 C190,690 240,684 290,682" fill="none" stroke="#7a84b0" stroke-width="2" opacity=".45"/>`;
+[collarL,MX(collarL)].forEach((d,i)=>{h+=`<path d="${d}" fill="${i?'#e3dfec':'#ffffff'}" stroke="#3e3a55" stroke-width="1.8" stroke-linejoin="round"/>`;});
+// ribbon
+const loopL='M360,750 C346,734 326,736 328,752 C330,766 348,762 360,752Z', tailL='M357,754 L344,796 L352,791 L358,800 L362,756Z';
+[tailL,MX(tailL)].forEach(d=>{h+=`<path d="${d}" fill="#8e2a3a" stroke="#4a1220" stroke-width="1.5" stroke-linejoin="round"/>`;});
+[loopL,MX(loopL)].forEach((d,i)=>{h+=`<path d="${d}" fill="${i?'#a8303f':'#c94556'}" stroke="#4a1220" stroke-width="1.6" stroke-linejoin="round"/>`;});
+h+=`<path d="M336,748 C342,744 348,746 352,750" fill="none" stroke="#f08a96" stroke-width="1.5" stroke-linecap="round"/>`;
+h+=`<rect x="353" y="744" width="14" height="13" rx="4" fill="#b53646" stroke="#4a1220" stroke-width="1.5"/>`;
+h+=`</g></g>`;
+
+// ---------- HEAD ----------
+h+=`<g transform="translate(360 556) scale(1.14) translate(-360 -556)"><g id="head">`;
+// ear (her left, viewer right) with hair tucked behind
+h+=`<path d="M478,380 C494,364 513,376 509,402 C506,426 496,448 480,452 C476,430 476,400 478,380Z" fill="#fbdccd" stroke="${SKL}" stroke-width="2" stroke-linejoin="round"/>`;
+h+=`<path d="M487,392 C498,388 502,402 498,416 C495,428 490,433 486,438" fill="none" stroke="#c9837a" stroke-width="1.8" stroke-linecap="round"/><path d="M488,398 C494,400 494,410 490,416 C496,422 492,430 486,432 Z" fill="#f2b7a8" opacity=".8"/>`;
+h+=`<clipPath id="faceC"><path d="${faceD}"/></clipPath>`;
+h+=`<path d="${faceD}" fill="#fde7da"/>`;
+h+=`<g clip-path="url(#faceC)">`;
+h+=`<path d="M470,320 C474,392 458,452 424,502 C404,530 384,550 362,562 L520,640 L520,300Z" fill="#f4c2b2"/>`;
+h+=`<g id="bangShadow" fill="#f0b5a5"></g>`;
+h+=`<ellipse cx="266" cy="452" rx="10" ry="22" fill="#ffffff" opacity=".35"/>`;
+h+=`</g>`;
+h+=`<path d="M238,330 C236,400 252,458 292,506 C316,535 340,556 360,560" fill="none" stroke="${SKL}" stroke-width="2" stroke-linecap="round"/>`;
+h+=`<path d="M360,560 C380,556 404,535 428,506 C468,458 484,400 482,330" fill="none" stroke="${SKL}" stroke-width="2.8" stroke-linecap="round"/>`;
+h+=`<path d="M346,556 C354,560 366,561 374,557" fill="none" stroke="${SKL}" stroke-width="1.2" opacity=".6"/>`;
+// blush
+h+=`<ellipse cx="290" cy="472" rx="32" ry="13" fill="url(#blush)"/><ellipse cx="430" cy="472" rx="32" ry="13" fill="url(#blush)"/>`;
+[[278,466],[288,466],[298,466],[418,466],[428,466],[438,466]].forEach(([x,y])=>{h+=`<path d="M${x+3},${y} L${x-3},${y+9}" stroke="#ec7f8a" stroke-width="1.4" stroke-linecap="round" opacity=".65"/>`;});
+// nose
+h+=`<path d="M366,458 L373,474 L363,478Z" fill="#efb2a2" opacity=".7"/><path d="M364,458 C367,466 371,472 366,477" fill="none" stroke="#c07a6e" stroke-width="1.8" stroke-linecap="round"/><circle cx="359" cy="464" r="1.6" fill="#fff" opacity=".85"/>`;
+// mouth
+h+=`<path d="M348,520 C356,528 368,527 375,519 C366,523 356,523 348,520Z" fill="#f09f9c" opacity=".75"/>`;
+h+=`<path d="M341,513 C352,519 368,519 381,511" fill="none" stroke="#7a3238" stroke-width="2.4" stroke-linecap="round"/><path d="M381,511 L385,508" stroke="#7a3238" stroke-width="1.4" stroke-linecap="round"/><path d="M354,530 C360,532 366,532 370,530" fill="none" stroke="#d98a84" stroke-width="1.3" stroke-linecap="round"/>`;
+
+// eyes
+function eye(id,cx,cy,s){
+  const xy=(dx,dy)=>[cx+s*dx,cy+dy], X=(dx,dy)=>P(...xy(dx,dy));
+  const scl='M'+X(44,-6)+'C'+X(30,-34)+' '+X(-20,-42)+' '+X(-40,-18)+'C'+X(-44,4)+' '+X(-34,30)+' '+X(-12,36)+'C'+X(10,40)+' '+X(32,30)+' '+X(40,14)+'C'+X(43,6)+' '+X(45,0)+' '+X(44,-6)+'Z';
+  const ix=cx+s*(-2),iy=cy+4;
+  let g=`<clipPath id="${id}c"><path d="${scl}"/></clipPath><g id="${id}o"><g clip-path="url(#${id}c)">`;
+  g+=`<rect x="${cx-60}" y="${cy-48}" width="120" height="96" fill="url(#scl)"/>`;
+  g+=`<ellipse cx="${ix}" cy="${iy}" rx="25" ry="31" fill="url(#iris)" stroke="#2e1006" stroke-width="2.2"/>`;
+  for(let i=0;i<20;i++){const a=i/20*Math.PI*2,lo=Math.sin(a)>0.1;
+    g+=`<path d="M${P(ix+Math.cos(a)*10,iy+Math.sin(a)*13)}L${P(ix+Math.cos(a)*22,iy+Math.sin(a)*28)}" stroke="${lo?'#ffe3a0':'#1f0903'}" stroke-opacity="${lo?.4:.3}" stroke-width="1.2" stroke-linecap="round"/>`;}
+  g+=`<ellipse cx="${ix}" cy="${iy}" rx="15" ry="19" fill="none" stroke="#4a1a08" stroke-opacity=".45" stroke-width="1.5"/>`;
+  g+=`<ellipse cx="${ix}" cy="${iy+17}" rx="18" ry="11" fill="url(#glow)"/>`;
+  g+=`<ellipse cx="${ix}" cy="${iy+1}" rx="8" ry="12.5" fill="#1a0703"/>`;
+  g+=`<ellipse cx="${cx}" cy="${cy-30}" rx="52" ry="22" fill="#2a1022" opacity=".32"/>`;
+  g+=`<ellipse cx="${P(...xy(-41,-6)).split(',')[0]}" cy="${cy-4}" rx="6" ry="9" fill="#f3a7a4" opacity=".55"/>`;
+  g+=`<ellipse cx="${ix-9}" cy="${iy-12}" rx="7.5" ry="10" fill="#fff" transform="rotate(-18 ${ix-9} ${iy-12})"/>`;
+  g+=`<circle cx="${ix+10}" cy="${iy+13}" r="3.4" fill="#fff"/><circle cx="${ix-13}" cy="${iy+9}" r="1.9" fill="#fff" opacity=".85"/><circle cx="${ix+6}" cy="${iy-16}" r="1.4" fill="#fff" opacity=".7"/>`;
+  g+=`</g>`;
+  g+=`<path d="${scl}" fill="none" stroke="#7a4048" stroke-width=".8" opacity=".5"/>`;
+  // lid crease
+  g+=`<path d="M${X(-30,-48)}C${X(-6,-57)} ${X(26,-50)} ${X(42,-30)}" fill="none" stroke="#8a5050" stroke-width="1.5" stroke-linecap="round" opacity=".75"/>`;
+  // upper lash band
+  g+=`<path d="M${X(-42,-16)}C${X(-26,-45)} ${X(28,-43)} ${X(48,-10)}L${X(61,-19)}L${X(53,-6)}L${X(63,-1)}L${X(46,1)}C${X(30,-29)} ${X(-20,-37)} ${X(-38,-13)}Z" fill="#22121a" stroke="#22121a" stroke-width="1" stroke-linejoin="round"/>`;
+  g+=`<path d="M${X(-30,-34)}C${X(-6,-40)} ${X(22,-38)} ${X(38,-22)}" fill="none" stroke="#6b3a52" stroke-width="1.2" opacity=".7"/>`;
+  // lower lashes
+  g+=`<path d="M${X(-22,33)}C${X(2,42)} ${X(28,33)} ${X(41,15)}" fill="none" stroke="#5a2a30" stroke-width="1.8" stroke-linecap="round" opacity=".85"/>`;
+  g+=`<path d="M${X(35,24)}L${X(41,27)}" stroke="#5a2a30" stroke-width="1.3" stroke-linecap="round" opacity=".8"/>`;
+  g+=`</g>`;
+  g+=`<g id="${id}x" opacity="0"><path d="M${X(-40,14)}C${X(-14,28)} ${X(24,28)} ${X(48,8)}L${X(58,2)}" fill="none" stroke="#22121a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M${X(-30,4)}C${X(-6,-2)} ${X(26,-2)} ${X(40,-6)}" fill="none" stroke="#8a5050" stroke-width="1.4" opacity=".6"/></g>`;
+  return g;
+}
+const EY=412;
+h+=eye('eL',302,EY,-1)+eye('eR',418,EY,1);
+
+// ---------- FRONT HAIR ----------
+const drapes=[[254,262,212,790,74,36],[240,290,184,730,42,32],[272,320,252,706,30,16]];
+const cap='M222,362 C206,240 270,150 362,146 C458,146 522,230 506,360 C490,300 470,260 440,240 C400,225 320,225 282,240 C252,256 232,300 222,362Z';
+const bangs=[[262,215,234,430,54,14],[292,205,262,354,62,12],[322,200,306,362,52,8],[350,198,346,348,40,-3],[376,198,392,360,48,-6],[408,202,440,356,58,-10],[440,210,470,334,50,-12],[470,220,500,372,36,-10]];
+const thin=[[338,205,326,364,14,4],[362,200,370,342,12,-3],[424,205,458,348,14,-8],[300,210,282,336,12,5],[452,230,486,344,12,-8]];
+const tuck=[466,292,514,384,20,-6], ahoge=[372,152,414,96,10,-16];
+// cast shadow of bangs onto the face
+let shadow='';[...bangs,...thin].forEach(a=>{shadow+=`<path d="${lock(...a)}" transform="translate(5,13)"/>`;});
+h=h.replace('<g id="bangShadow" fill="#f0b5a5"></g>',`<g id="bangShadow" fill="#f0b5a5">${shadow}</g>`);
+
+h+=`<clipPath id="hairC"><path d="${cap}"/>`;
+[...bangs,...thin,...drapes].forEach(a=>{h+=`<path d="${lock(...a)}"/>`;});
+h+=`</clipPath>`;
+
+h+=`<g id="drapes">`;
+drapes.forEach(a=>{h+=`<path d="${lock(...a)}" fill="url(#hair)"/><path d="${lockLine(...a)}" fill="none" stroke="${HL}" stroke-width="2" stroke-linejoin="round"/>`+strands(a,'#120e22','#8e86d0');});
+h+=`</g>`;
+h+=`<g id="ahoge"><path d="${lock(...ahoge)}" fill="#3f386c" stroke="${HL}" stroke-width="1.8" stroke-linejoin="round"/></g>`;
+h+=`<path d="${cap}" fill="url(#hair)" stroke="${HL}" stroke-width="2.6" stroke-linejoin="round"/>`;
+// crown parting & flow lines on the cap
+[[362,150,300,232,-6],[364,150,336,226,-2],[366,150,402,226,4],[368,152,440,236,8],[358,152,262,250,-14],[372,154,478,256,16]].forEach(([a,b,c,d,e])=>{h+=`<path d="${spindle(a,b,c,d,3,e)}" fill="#1a1530" opacity=".5"/>`;});
+[...bangs,...thin].forEach(a=>{h+=`<path d="${lock(...a)}" fill="url(#hair)"/>`;});
+[...bangs,...thin].forEach(a=>{h+=`<path d="${lockLine(...a)}" fill="none" stroke="${HL}" stroke-width="${a[4]>20?1.9:1.3}" stroke-linejoin="round"/>`;});
+bangs.forEach(a=>{h+=strands(a,'#120e22','#8e86d0');});
+h+=`<path d="${lock(...tuck)}" fill="url(#hair)"/><path d="${lockLine(...tuck)}" fill="none" stroke="${HL}" stroke-width="1.6"/>`;
+// highlights: angel ring and lower sheen, clipped to hair
+let zig='M222,262 C270,214 452,214 500,262';
+const pts=[];for(let x=500,i=0;x>=222;x-=12,i++){pts.push(P(x,(i%2?250:280)-Math.sin((x-222)/278*Math.PI)*28+(i%2?0:Math.random()*6)));}
+zig+=' L'+pts.join(' L')+'Z';
+h+=`<g clip-path="url(#hairC)"><path d="${zig}" fill="url(#ring)"/>`;
+h+=`<path d="M300,170 C320,158 345,152 365,152 C342,160 322,172 306,188Z" fill="#e4dfff" opacity=".55"/>`;
+h+=`</g>`;
+// eyebrows show through the bangs
+h+=`<g opacity=".78">`;
+[[302,-1],[418,1]].forEach(([cx,s])=>{const X=(dx,dy)=>P(cx+s*dx,EY+dy);h+=`<path d="M${X(-34,-68)}C${X(-10,-80)} ${X(24,-80)} ${X(52,-62)}C${X(24,-75)} ${X(-10,-74)} ${X(-34,-63)}Z" fill="#2a2347"/>`;});
+h+=`</g>`;
+h+=`</g></g>`;
+
+S.innerHTML=h;
+
+// ---------- ANIMATION ----------
+const $=id=>document.getElementById(id);
+const head=$('head'),back=$('back'),body=$('body'),drp=$('drapes'),bsw=$('backSway'),aho=$('ahoge');
+const eyes=[['eL',302],['eR',418]].map(([id])=>({o:$(id+'o'),x:$(id+'x')}));
+let nextBlink=performance.now()+1800,dbl=false;
+function frame(t){
+  const s=t/1000,br=Math.sin(s*1.55);
+  body.setAttribute('transform',`translate(0,${(br*1.5).toFixed(2)})`);
+  const ht=`translate(0,${(br*1.0).toFixed(2)}) rotate(${(Math.sin(s*.6)*.7).toFixed(3)} 360 620)`;
+  head.setAttribute('transform',ht);back.setAttribute('transform',ht);
+  drp.setAttribute('transform',`rotate(${(Math.sin(s*1.2)*1.1).toFixed(3)} 254 262)`);
+  bsw.setAttribute('transform',`rotate(${(Math.sin(s*1.0+1)*.8).toFixed(3)} 360 260)`);
+  aho.setAttribute('transform',`rotate(${(Math.sin(s*2.2)*5).toFixed(2)} 372 152)`);
+  let k=1;
+  if(t>nextBlink){const p=(t-nextBlink)/85;
+    if(p<1)k=1-p;else if(p<2.4)k=Math.min(1,(p-1)/1.4);
+    else{k=1;if(!dbl&&Math.random()<.25){dbl=true;nextBlink=t+140;}else{dbl=false;nextBlink=t+2600+Math.random()*3200;}}}
+  k=Math.max(.04,k);
+  const py=EY+26;
+  eyes.forEach(e=>{e.o.setAttribute('transform',`translate(0,${py}) scale(1,${k.toFixed(3)}) translate(0,${-py})`);
+    e.o.setAttribute('opacity',k<.22?0:1);e.x.setAttribute('opacity',k<.22?1:0);});
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
