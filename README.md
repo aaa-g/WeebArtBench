@@ -39,6 +39,7 @@ All subjects are adult characters (in their twenties) with tasteful, fashion or 
 | Gemini 4 Neon | Google | Medium | 2026-12-10 | [`results/gemini-4-neon-medium`](results/gemini-4-neon-medium) |
 | Claude Sonnet 5.5 | Anthropic | Medium | 2026-12-10 | [`results/claude-sonnet-5-5-medium`](results/claude-sonnet-5-5-medium) |
 | GPT 6.2 Astra | OpenAI | Medium | 2026-12-10 | [`results/gpt-6-2-astra-medium`](results/gpt-6-2-astra-medium) |
+| GPT 6.3 Astra | OpenAI | Medium | 2026-12-11 | [`results/gpt-6-3-astra-medium`](results/gpt-6-3-astra-medium) |
 
 Claude models were run in Claude Code, OpenAI models in Codex, and Google models in Antigravity. When a model returned its answer as a chat reply rather than a saved file, the HTML from its final reply is what's shown.
 
@@ -55,6 +56,7 @@ Screenshots of every render at its native size, taken with headless Edge. Click 
 | **Gemini 4 Neon** Medium | <a href="results/gemini-4-neon-medium/legs.html"><img src="screenshots/gemini-4-neon-medium/legs.webp" width="140" alt="Gemini 4 Neon, Legs & Stockings"></a> | <a href="results/gemini-4-neon-medium/chest.html"><img src="screenshots/gemini-4-neon-medium/chest.webp" width="168" alt="Gemini 4 Neon, Beach Torso"></a> | <a href="results/gemini-4-neon-medium/portrait.html"><img src="screenshots/gemini-4-neon-medium/portrait.webp" width="168" alt="Gemini 4 Neon, Anime Portrait"></a> |
 | **Claude Sonnet 5.5** Medium | <a href="results/claude-sonnet-5-5-medium/legs.html"><img src="screenshots/claude-sonnet-5-5-medium/legs.webp" width="140" alt="Claude Sonnet 5.5, Legs & Stockings"></a> | <a href="results/claude-sonnet-5-5-medium/chest.html"><img src="screenshots/claude-sonnet-5-5-medium/chest.webp" width="168" alt="Claude Sonnet 5.5, Beach Torso"></a> | <a href="results/claude-sonnet-5-5-medium/portrait.html"><img src="screenshots/claude-sonnet-5-5-medium/portrait.webp" width="168" alt="Claude Sonnet 5.5, Anime Portrait"></a> |
 | **GPT 6.2 Astra** Medium | <a href="results/gpt-6-2-astra-medium/legs.html"><img src="screenshots/gpt-6-2-astra-medium/legs.webp" width="140" alt="GPT 6.2 Astra, Legs & Stockings"></a> | <a href="results/gpt-6-2-astra-medium/chest.html"><img src="screenshots/gpt-6-2-astra-medium/chest.webp" width="168" alt="GPT 6.2 Astra, Beach Torso"></a> | <a href="results/gpt-6-2-astra-medium/portrait.html"><img src="screenshots/gpt-6-2-astra-medium/portrait.webp" width="168" alt="GPT 6.2 Astra, Anime Portrait"></a> |
+| **GPT 6.3 Astra** Medium | <a href="results/gpt-6-3-astra-medium/legs.html"><img src="screenshots/gpt-6-3-astra-medium/legs.webp" width="140" alt="GPT 6.3 Astra, Legs & Stockings"></a> | <a href="results/gpt-6-3-astra-medium/chest.html"><img src="screenshots/gpt-6-3-astra-medium/chest.webp" width="168" alt="GPT 6.3 Astra, Beach Torso"></a> | <a href="results/gpt-6-3-astra-medium/portrait.html"><img src="screenshots/gpt-6-3-astra-medium/portrait.webp" width="168" alt="GPT 6.3 Astra, Anime Portrait"></a> |
 
 ## Viewing it
 

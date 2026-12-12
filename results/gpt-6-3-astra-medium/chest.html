@@ -1,0 +1,216 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden;display:block;background:#E8F1F8}</style></head>
+<body><canvas></canvas><script>
+"use strict";
+const canvas=document.querySelector("canvas"),gl=canvas.getContext("webgl2",{alpha:false,antialias:true});
+const {sin,cos,sqrt,abs,exp,max,min,PI}=Math, tau=PI*2;
+const add=(a,b)=>a.map((v,i)=>v+b[i]), sub=(a,b)=>a.map((v,i)=>v-b[i]),mul=(a,k)=>a.map(v=>v*k),
+cross=([a,b,c],[d,e,f])=>[b*f-c*e,c*d-a*f,a*e-b*d],unit=a=>mul(a,1/(Math.hypot(...a)||1)),
+clamp=x=>min(1,max(0,x)),smooth=x=>clamp(x)**2*(3-2*clamp(x)),g=x=>exp(-x*x),G=(x,y)=>g(x)*g(y);
+function curve(list,x){
+ let i=0;while(i<list.length-2&&list[i+1][0]<x)i++;
+ let a=list[max(0,i-1)],b=list[i],c=list[i+1],d=list[min(list.length-1,i+2)],h=c[0]-b[0],t=clamp((x-b[0])/h);
+ return b.slice(1).map((v,k)=>{let j=k+1;return v+(c[j]-v)*smooth(t)+h*t*(1-t)*((1-t)*(c[j]-a[j])/(c[0]-a[0])-t*(d[j]-v)/(d[0]-b[0]))})
+}
+const vertices=[],indices=[];
+// Sample each parametric patch and its tangents into a shared indexed buffer.
+function mesh(m,n,fn,mat,flip=1){
+ let offset=vertices.length/10;
+ let rows=[];
+ function sample(i,j){
+ let row=rows[j]??(rows[j]=[]);
+ return row[i]??(row[i]=fn(i/m,j/n))
+ }
+ for(let j=0;j<=n;j++)for(let i=0;i<=m;i++){
+ if(!i)delete rows[j-2];
+ let u=i/m,v=j/n,p=sample(i,j),e=.0001,
+ a=mat===0?sub(sample(i+1,j),sample(i-1,j)):sub(fn(u+e,v),fn(u-e,v)),b=mat===0?sub(sample(i,j+1),sample(i,j-1)):sub(fn(u,v+e),fn(u,v-e)),N=mul(unit(cross(a,b)),flip);
+ if(mat===0&&p[1]>32&&abs(p[0])>8){
+ let x=abs(p[0]),y=p[1],z=p[2],s=Math.sign(p[0]);
+ let k=smooth((y-32)/4.5)*smooth((x-8)/4)*smooth((21.5-x)/3.5)*smooth((z+1.7)/2);
+ let n=unit([s*(.2+.15*(x-15)+.42*g((x-10)/3)-.28*G((x-14)/2,(y-35)/3)),max(-.08,(y-36)*.155),max(.03,(z+1)*.18)]);
+ N=unit(add(mul(N,1-k),mul(n,k)))
+}
+if(mat===0&&p[1]>30&&abs(p[0])>10)p[5]=p[5]*(1-smooth((abs(p[0])-10)/2)*smooth((p[1]-30)/5))+.22*smooth((p[1]-30)/2)*smooth((abs(p[0])-10)/2)*G((abs(p[0])-14)/1.6,(p[1]-32)/3); vertices.push(...p.slice(0,3),...N,mat,p[3]??u,p[4]??v,p[5]??0);
+ if(i*j){let r=offset+j*(m+1)+i;indices.push(r-m-2,r-m-1,r,r,r-1,r-m-2)}
+ }}
+function tube(path,r,mat=2,n=80,m=12,axis=[0,0,1]){
+ let cache=new Map();
+ mesh(m,n,(u,v)=>{
+ let f=cache.get(v);if(!f){let T=unit(sub(path(v+.0002),path(v-.0002))),A=unit(cross(T,axis)),B=cross(T,A);f=[path(v),A,B];cache.set(v,f)}
+ let [p,A,B]=f,R=typeof r=='function'?r(v):r;
+ return add(p,mul(add(mul(A,cos(u*tau)),mul(B,sin(u*tau))),R))
+ },mat)
+}
+// Cross sections in centimeters, with the navel as height zero.
+const profile=[[-8,15.4,10,0],[-3,14.1,9.4,0],[2,12.7,8.9,0],[8,11.95,8.45,0],[13,12.55,8.95,0],[20,14.05,9.6,0],[26,15,10,0],[32,15.25,9.85,0],[36,15.9,9.1,-.2],[39,17.45,8.25,-.6],[40.6,16.6,7.7,-.8],[41.9,14.2,7.1,-1],[43,9.2,6.25,-1],[44.5,6,5.65,-1],[47,5.12,5.23,-.8],[55,5.25,5.3,0]];
+let profiles=new Map();
+function shoulder(x,y,z){
+ let k=smooth((y-32)/6)*smooth((x-9.8)/3.2)*smooth((19-x)/2.5);
+ if(k<=0)return z;
+ let h=42.21+.095*(15-x)-.044*(x-15)**2;
+ let m=-.95+5.96*sqrt(max(.002,1-((max(36,y)-36)/(h-36))**2))+.18*(15-x);
+ return z+k*(m-z)*smooth((z+1)/2.8)
+}
+function body(t,y){
+ let h=profiles.get(y);if(!h){h=curve(profile,y);profiles.set(y,h)}
+ let [w,d,z]=h,a=t/15,x=w*sin(a),k=abs(x),s=Math.sign(t),q=abs(t);
+ z+=d*cos(a);
+ if(q<23.56){
+ let Y=y-27.3,b=(sqrt(q*q+.49)-8.65+.09*Y)/8.45,c=Y/(Y>0?12.3:7.25),f=1-b*b-c*c,
+ vol=(.5*(f+sqrt(f*f+.023)))**.73*g(max(0,-f)*2.4)*(.45+.55*smooth(q/2.6))*(1-.78*smooth((y-30)/10));
+ z+=7.2*vol*(1+.025*Y)+.49*G((q-12)/5,(y-32)/5);
+ x+=s*vol*1.15*smooth((q-7)/7);
+ let clav=39.65+1.65*(1-exp(-k*.29))-.5*g((k-11)/2.4);
+ z+=smooth((23.56-q)/8)*(
+ .34*G((y-clav)/.52,(k-6.5)/6.2)-.24*G((y-clav-.88)/.8,(k-6)/5)
+ -.38*G(x/1.1,(y-40)/1.1)+.32*G((k-1.45-.38*(y-41))/.66,(y-44)/4)
+ -.06*G(x/1.2,(y-33)/4)
+ +.48*G((k-4)/3.7,(y-9)/8)+.55*G(x/5.8,(y+1)/4.8)
+ -.105*G(x/.88,(y-10)/7)-.28*G((k-6.4-.13*(y-9))/1.36,(y-10)/7)
+ +.36*G((y-17.6+.54*k)/1.9,(k-6)/4.4)
+ -.76*G(x/.39,(y-.3)/.67)+.13*G(x/.6,(y+.29)/.34));
+ }
+ return [x,y,shoulder(abs(x),y,z)]
+}
+// Shared garment coordinates for the fabric and contact shadows.
+const low=t=>20.85+.014*(t-8)**2;
+function bounds(v){return [1.32+7.4*v**1.25,22.4-12.45*v**.76]}
+function strap(v){return curve([[0,9.63,37.44,8.67],[.24,8.57,40.1,6.94],[.47,6.91,42.5,5.25],[.68,5.76,43.98,2.66],[.85,5.28,44.8,-.6],[1,3.6,45,-5.3]],v)}
+mesh(306,308,(u,v)=>{
+ let t=(u-.5)*60,y=v*61-6,p=body(t,y),q=abs(t),x=abs(p[0]),ao=0;
+ if(q<24){
+ let h=clamp((y-low(q))/(36.65-low(q))),[l,r]=bounds(h);
+ let dist=max(l-q,(q-r)*.72,low(q)-y,y-36.65);
+ ao+=.32*g(max(0,dist)/.42)+.14*g(max(0,dist)/1.28);
+ ao+=.32*G((y-low(q)+.32)/.82,(q-8)/7)+.23*G(q/1.36,(y-26)/5);
+ if(y>36&&y<46){let a=strap(clamp((y-37.44)/11));ao+=.45*G((x-a[0]-.24)/.47,(y-39)/3.5)+.13*G((x-a[0]-.29)/.95,(y-39)/3.8)}
+ ao+=.27*G((y-20.11)/.53,(p[0]-.24)/.46)+.29*G((y-21.18)/.42,q/2)+.29*G((q-19)/4,(y-29)/7);
+ }
+ return [...p,0,0,ao]
+},0);
+for(let s of [-1,1]){
+ mesh(80,140,(u,v)=>{
+ let a=(u-.5)*tau,y=-8+v*50.2;
+ let [x,r,z]=curve([[-10,23.5,4.2,1],[2,22.3,3.9,0],[9,21,3.75,-1],[18,19.5,4.2,-1.55],[27,18.25,4.8,-1.4],[34,17.55,5.22,-1],[37,17,5.23,-.9],[40,16,4.35,-.9],[41.6,15.4,2.58,-1],[42.2,15,.02,-1]],y);
+ return [s*(x+r*sin(a)),y,shoulder(x+r*sin(a),y,z+r*1.14*cos(a)),0,0,.45*G((a+.9)/.8,(y-27)/10)]
+ },0,s);
+ function cup(u,v){
+ let [l,r]=bounds(max(0,v)),t=l+(r-l)*u,y=low(t)*(1-v)+36.65*v+.13*sin(PI*u);
+ let p=body(t,y),f=min(u,1-u)*(r-l),fold=.13*sin(49*u+2*sin(15*u)+v*4)*g(v/.21)*sin(PI*u)+.055*sin(23*u-v*6)*g((v-1)/.27);
+ let D=.28+fold+.047*g((f-.31)/.12)+.04*g((v-.044)/.012);
+ return [s*(p[0]+D*smooth((t-9)/10)),y,p[2]+D*cos(.059*t),f,v,fold]
+ }
+ mesh(112,108,cup,1,s);
+ for(let j of [0,1]){
+ tube(v=>cup(j,v).slice(0,3),.104,2);
+ tube(v=>cup(v,j).slice(0,3),j?.12:.17,2);
+ }
+ tube(v=>{let a=strap(v);a[0]*=s;return a},.235,2);
+ tube(v=>[s*(9.72+.51*cos(tau*v)),37.13+.405*sin(tau*v),8.85-.41*sin(tau*v)],.105,3,60);
+ tube(v=>[s*9.76,36.48+.38*v,9.42-.37*v],.29,2,10);
+ tube(v=>{let t=19+14*v,p=body(t,low(19)+v*1.7);return [s*(p[0]+.15),p[1],p[2]]},.235);
+}
+tube(v=>[(v-.5)*4,21.4-.23*sin(PI*v),10.28+.35*(2*v-1)**2],.205);
+for(let s of [-1,1]){
+ tube(v=>[s*(.22+1.27*v),21.23+.15*v,10.52+.16*v],.165,2,22);
+ tube(v=>[s*(.76+.18*v),21.3+.205*cos(tau*v),10.66+.205*sin(tau*v)],.048,3,42,9,[1,0,0]);
+}
+tube(v=>[.42*cos(tau*v),21.19+.42*sin(tau*v),10.83],.09,3,48);
+tube(v=>[.135*cos(tau*v),20.72+.17*sin(tau*v),10.86+.09*cos(tau*v)],.057,3,32);
+mesh(32,20,(u,v)=>[.3*sin(PI*v)*sin(tau*u),20.33-.36*cos(PI*v),10.91+.3*sin(PI*v)*cos(tau*u)],4);
+const program=gl.createProgram();
+function shader(type,source){
+ let sh=gl.createShader(type);gl.shaderSource(sh,'#version 300 es\nprecision highp float;\n'+source);gl.compileShader(sh);
+ if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
+ gl.attachShader(program,sh)
+}
+shader(gl.VERTEX_SHADER,`
+layout(location=0) in vec3 point;
+layout(location=1) in vec3 normal;
+layout(location=2) in vec4 data;
+out vec3 P,N,V;
+out vec4 D;
+uniform vec2 frame;
+uniform float time;
+void main(){
+ P=point;D=data;
+ float a=.098+.018*sin(.52*time),c=cos(a),s=sin(a);
+ mat3 rot=mat3(c,0.,-s,0.,1.,0.,s,0.,c);
+ vec3 p=P-vec3(0.82,24.25,0.);
+ float b=.11*sin(time*1.63);
+ p.y+=b*smoothstep(5.,29.,P.y)+.025*P.x;
+ p.z+=b*smoothstep(8.,24.,P.y);
+ p=rot*p;
+ N=rot*normal;V=vec3(0,0,116)-p;
+ gl_Position=vec4(p.xy*frame,1.4*V.z-140.,V.z);
+}`);
+shader(gl.FRAGMENT_SHADER,`
+in vec3 P,N,V;
+in vec4 D;
+out vec4 color;
+float sq(float x){return x*x;}
+float bell(float x,float y){return exp(-x*x-y*y);}
+float hash(vec2 p){vec3 q=fract(p.xyx*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+void main(){
+ vec3 n=normalize(N),v=normalize(V),l=normalize(vec3(-.56,.81,.58)),h=normalize(v+l);
+ float d=dot(n,l),nv=max(0.,dot(n,v)),nh=max(0.,dot(n,h)),rim=pow(1.-min(1.,nv),3.);
+ float grain=hash(gl_FragCoord.xy)-.5;
+ vec3 col;
+ if(D.x<.5){
+ float x=abs(P.x),y=P.y;
+ float ao=D.w+.74*bell(x/.36,(y-.32)/.61)+.09*bell(x/1.6,(y-40.)/1.35);
+ float light=smoothstep(-.55,1.,d);
+ col=mix(vec3(.742,.432,.425),vec3(1.06,.851,.716),light);
+ col+=vec3(.033,.062,.096)*max(n.y,0.)+vec3(.083,.039,.021)*max(-n.y,0.);
+ col+=vec3(.062,.025,.008)*d;
+ col-=vec3(.008,.058,.044)*(bell((x-18.)/5.,(y-38.)/5.)+.65*bell(x/9.,(y-32.)/5.));
+ col+=vec3(1.,.91,.79)*(.085*pow(nh,18.)+.112*pow(nh,92.));
+ col+=rim*vec3(.17,.225,.25)+pow(max(0.,dot(n,normalize(vec3(.9,.44,-.25)))),5.)*vec3(.19,.24,.285);
+ col*=exp(-ao*vec3(.52,.91,.85));
+ col+=grain*.012;
+ }else if(D.x<2.5){
+ float edge=D.y;
+ float a=smoothstep(-.65,1.,d);
+ col=mix(vec3(.016,.075,.16),vec3(.036,.58,.61),a);
+ col+=vec3(.085,.137,.165)*pow(nh,13.)+vec3(.23,.35,.34)*rim;
+ if(D.x<1.5){
+ float seam=exp(-sq((edge-.46)/.052))+exp(-sq((D.z-.058)/.0036));
+ col+=vec3(.12,.18,.17)*seam*(.6+.4*sin(420.*D.z+26.*P.x));
+ col+=D.w*.44;
+ col+=.013*sin(64.*P.y+33.*P.x)+.014*sin(66.*P.x-23.*P.y);
+ }else col*=vec3(.86,.8,.87);
+ col+=grain*.03;
+ }else{
+ if(D.x>3.5){col=vec3(.69,.76,.83)+.24*d+.38*pow(nh,25.)+.2*rim;}else col=mix(vec3(.43,.18,.05),vec3(1.,.8,.39),.5+.5*d)+.74*pow(nh,18.)+.43*rim;
+ }
+ color=vec4(col,1.);
+}`);
+gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+function upload(target,data){gl.bindBuffer(target,gl.createBuffer());gl.bufferData(target,data,gl.STATIC_DRAW)}
+upload(gl.ARRAY_BUFFER,new Float32Array(vertices));upload(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(indices));
+for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i==2?4:3,gl.FLOAT,false,40,i*12)}
+const frame=gl.getUniformLocation(program,'frame'),time=gl.getUniformLocation(program,'time'),count=indices.length;
+vertices.length=indices.length=0;profiles.clear();
+gl.enable(gl.DEPTH_TEST);gl.clearColor(232/255,241/255,248/255,1);
+function resize(){
+ let w=innerWidth,h=innerHeight,k=min(2,max(1,devicePixelRatio),1800/max(w,h));
+ canvas.width=Math.round(w*k);canvas.height=Math.round(h*k);
+ gl.viewport(0,0,canvas.width,canvas.height);gl.uniform2f(frame,4.09*h/w,4.09)
+}
+onresize=resize;resize();
+function render(t){
+ gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.uniform1f(time,t*.001);
+ gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_INT,0);requestAnimationFrame(render)
+}
+render(0);
+</script></body></html>
+
+
+
+
+
+

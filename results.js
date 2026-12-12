@@ -24,4 +24,5 @@ window.WAB_RESULTS = [
   { id: "gemini-4-neon-medium", name: "Gemini 4 Neon Medium", lab: "Google", date: "2026-12-10" },
   { id: "claude-sonnet-5-5-medium", name: "Claude Sonnet 5.5 Medium", lab: "Anthropic", date: "2026-12-10" },
   { id: "gpt-6-2-astra-medium", name: "GPT 6.2 Astra Medium", lab: "OpenAI", date: "2026-12-10" },
+  { id: "gpt-6-3-astra-medium", name: "GPT 6.3 Astra Medium", lab: "OpenAI", date: "2026-12-11" },
 ];
