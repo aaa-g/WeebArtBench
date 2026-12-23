@@ -45,6 +45,27 @@ All subjects are adult characters (in their twenties) with tasteful, fashion or 
 
 Claude models were run in Claude Code, OpenAI models in Codex, and Google models in Antigravity. When a model returned its answer as a chat reply rather than a saved file, the HTML from its final reply is what's shown.
 
+## Leaderboard
+
+Scores run from 0 (absolute dog water) to 1000 (a gift to humanity). The full page, with marks and reasons for every render, is [`leaderboard.html`](leaderboard.html).
+
+| # | Model | Overall | Legs | Torso | Portrait |
+|--:|-------|--------:|-----:|------:|---------:|
+| 1 | **Claude Opus 5.6 Medium** | **692** | 702 | 672 | 703 |
+| 2 | **GPT 6.3 Astra Medium** | **690** | 710 | 637 | 722 |
+| 3 | **Claude Sonnet 5.6 Medium** | **587** | 622 | 600 | 540 |
+| 4 | GPT 6.2 Sol Medium | 574 | 583 | 518 | 620 |
+| 5 | GPT 6.2 Astra Medium | 561 | 660 | 440 | 583 |
+| 6 | Claude Opus 5.5 Medium | 509 | 610 | 482 | 436 |
+| 7 | Claude Sonnet 5.5 Medium | 442 | 420 | 481 | 426 |
+| 8 | Gemini 4 Neon Medium | 409 | 425 | 340 | 462 |
+| 9 | Claude Haiku 5.5 Medium | 190 | 305 | 78 | 186 |
+| 10 | GPT 6 Luna Medium | 67 | 52 | 44 | 104 |
+
+Each render gets up to 200 points for brief, form, detail, light and beauty, where 200 matches a professional-quality reference image for that challenge. Overall is the average of the three.
+
+**The judge is also a contestant:** Claude Opus 5.6 gave every score, including its own, and knew which model made each render. Treat gaps of a few points, including first and second place, as ties.
+
 ## Gallery
 
 Screenshots of every render at its native size, taken with headless Edge. Click one to open the live HTML.
@@ -94,6 +115,8 @@ In the **Results** section, switch challenges with the tabs. The section's backg
    & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --hide-scrollbars --enable-unsafe-swiftshader --window-size=720,900 --virtual-time-budget=8000 --screenshot=shot.png http://localhost:8765/results/<model-id>/chest.html
    ```
 
+5. To put the model on the leaderboard, add its marks and notes for all three challenges to [`scores.js`](scores.js). Both pages update by themselves, but the README table is edited by hand.
+
 Before adding a file you didn't write, read it and check that it makes no network requests and doesn't reach into the parent page.
 
 ## Project layout
@@ -102,6 +125,9 @@ Before adding a file you didn't write, read it and check that it makes no networ
 index.html       landing page, prompts and results gallery
 challenges.js    challenge definitions; every prompt is built from here
 results.js       list of models shown in the gallery
+scores.js        marks and notes for every render, plus the ranking code
+leaderboard.html full ranking with the reasons for each score
+leaderboard.css  ranking styles shared by both pages
 results/         one folder per model, three HTML files each
 screenshots/     a WebP still of every render, used by the gallery and this README
 ```

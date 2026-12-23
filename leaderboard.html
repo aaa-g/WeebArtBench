@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leaderboard · WeebArtBench</title>
+<meta name="description" content="Every WeebArtBench model ranked from 0 to 1000, with a score and a reason for each render.">
+<link rel="stylesheet" href="leaderboard.css">
+<style>
+  :root{
+    --ink:#1d1d1f; --ink-2:#424245; --ink-3:#6e6e73; --ink-4:#86868b;
+    --line:rgba(0,0,0,.08); --page:#ffffff; --soft:#f5f5f7;
+    --accent:#0071e3; --accent-2:#0077ed;
+    --grad:linear-gradient(92deg,#ff6a88 0%,#c86dd7 38%,#6a8dff 72%,#3cc6ff 100%);
+    --radius:28px;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Segoe UI Variable Display","Segoe UI",Inter,system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",SFMono-Regular,"Cascadia Code",Menlo,Consolas,monospace;
+    --ease:cubic-bezier(.2,.7,.1,1);
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+  body{margin:0;font-family:var(--font);color:var(--ink);background:var(--page);
+       -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;letter-spacing:-.011em;line-height:1.47}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+  button{font:inherit;color:inherit}
+  .wrap{width:min(1080px,100% - 44px);margin-inline:auto}
+
+  /* ---------- nav ---------- */
+  .nav{position:sticky;top:0;z-index:50;height:52px;
+       background:rgba(255,255,255,.72);backdrop-filter:saturate(180%) blur(20px);-webkit-backdrop-filter:saturate(180%) blur(20px);
+       border-bottom:1px solid transparent;transition:border-color .3s}
+  .nav.scrolled{border-bottom-color:var(--line)}
+  .nav .wrap{height:100%;display:flex;align-items:center;justify-content:space-between}
+  .brand{font-weight:600;font-size:19px;letter-spacing:-.02em;color:var(--ink)}
+  .brand:hover{text-decoration:none}
+  .brand b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:600}
+  .nav ul{display:flex;align-items:center;gap:clamp(14px,2.4vw,28px);list-style:none;margin:0;padding:0;font-size:13px}
+  .nav ul a{color:var(--ink-2)}
+  .nav ul a:hover{color:var(--ink);text-decoration:none}
+  .pill{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:980px;border:0;cursor:pointer;
+        background:var(--accent);color:#fff!important;font-size:12px;font-weight:500}
+  .pill:hover{background:var(--accent-2);text-decoration:none}
+  @media (max-width:640px){.nav ul li:not(:nth-child(2)):not(:last-child){display:none}}
+
+  .seg{display:inline-flex;padding:3px;border-radius:12px;background:rgba(0,0,0,.06);position:relative;margin:0 auto}
+  .seg button{position:relative;z-index:1;border:0;background:transparent;height:34px;padding:0 18px;border-radius:9px;font-size:14px;font-weight:500;color:var(--ink-2);cursor:pointer;transition:color .2s}
+  .seg button[aria-selected="true"]{color:var(--ink);background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+  @media (max-width:560px){.seg button{padding:0 9px;font-size:12px}}
+  .seg .thumb{position:absolute;top:3px;bottom:3px;border-radius:9px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.12),0 3px 8px rgba(0,0,0,.06);transition:left .35s var(--ease),width .35s var(--ease)}
+  footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--ink-4);font-size:12px}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+
+
+  .head{text-align:center;max-width:760px;margin:0 auto;padding:88px 0 40px}
+  .head h1{font-size:clamp(46px,7vw,80px);line-height:1.04;letter-spacing:-.04em;font-weight:700;margin:0}
+  .head p{font-size:21px;color:var(--ink-3);margin:18px 0 0;line-height:1.38;letter-spacing:-.015em}
+  .seg-wrap{text-align:center;margin-bottom:56px}
+
+  /* podium */
+  .podium{display:grid;grid-template-columns:1fr 1.16fr 1fr;gap:22px;align-items:end;margin-bottom:88px}
+  .pod{--m:var(--silver);--ring:linear-gradient(160deg,#eef1f4,#a3abb6 45%,#dfe3e8);position:relative;padding:3px;border-radius:30px;background:var(--ring);color:inherit;display:block;transition:transform .35s var(--ease)}
+  .pod:hover{text-decoration:none;transform:translateY(-4px)}
+  .pod-in{border-radius:27px;overflow:hidden;background:#fff;text-align:center}
+  .pod-img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;object-position:50% 20%}
+  .pod-body{padding:22px 16px 26px}
+  .pod-place{font-size:14px;font-weight:600;color:var(--m)}
+  .pod-name{font-size:19px;font-weight:600;letter-spacing:-.02em;margin-top:4px;line-height:1.25}
+  .pod-lab{font-size:13px;color:var(--ink-3)}
+  .pod-score{font-size:52px;font-weight:700;letter-spacing:-.045em;line-height:1;margin-top:14px;color:var(--m);font-variant-numeric:tabular-nums}
+  .pod.p1{--m:var(--gold);--ring:linear-gradient(160deg,#fff0b8,#d9a520 42%,#fbe39a 70%,#b8860b);order:2;box-shadow:0 26px 70px -18px rgba(201,150,20,.5)}
+  .pod.p1 .pod-in{background:linear-gradient(#fff,#fffaf0)}
+  .pod.p1 .pod-body{padding:28px 16px 34px}
+  .pod.p1 .pod-name{font-size:24px}
+  .pod.p1 .pod-score{font-size:76px;background:linear-gradient(160deg,#dba91f,#94670a);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .pod.p2{order:1}
+  .pod.p3{--m:var(--bronze);--ring:linear-gradient(160deg,#f8dcc6,#b8713d 45%,#eebf9c);order:3}
+  @media (max-width:760px){
+    .podium{grid-template-columns:1fr;max-width:380px;margin-inline:auto}
+    .pod.p1,.pod.p2,.pod.p3{order:0}
+  }
+
+  /* full list */
+  h2{font-size:clamp(32px,4.4vw,48px);line-height:1.08;letter-spacing:-.035em;margin:0 0 10px;text-align:center}
+  .sub{text-align:center;color:var(--ink-3);font-size:17px;margin:0 0 36px}
+  summary{list-style:none;cursor:pointer;border-radius:14px;transition:background .2s}
+  summary::-webkit-details-marker{display:none}
+  summary:hover{background:var(--soft)}
+  summary:focus-visible{outline:3px solid rgba(0,113,227,.5)}
+  .runs{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;padding:14px 12px 34px}
+  .run img{width:100%;height:240px;object-fit:contain;border-radius:16px;display:block}
+  .run h3{display:flex;justify-content:space-between;gap:8px;font-size:15px;margin:12px 0 4px}
+  .run p{font-size:14px;color:var(--ink-3);margin:0 0 10px;line-height:1.4}
+  .run dl{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin:0;font-size:13px;color:var(--ink-3)}
+  .run dd{margin:0;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  @media (max-width:640px){.runs{grid-template-columns:1fr}}
+
+  .how{background:var(--soft);margin-top:104px;padding:88px 0}
+  .how .wrap{max-width:760px}
+  .how p,.how li{font-size:17px;color:var(--ink-2)}
+  .scale{height:14px;border-radius:14px;background:linear-gradient(90deg,#7a5b43,#c9a27e 25%,#ff6a88 50%,#c86dd7 68%,#6a8dff 84%,#3cc6ff);margin-top:36px}
+  .ends{display:flex;justify-content:space-between;gap:24px;font-size:14px;color:var(--ink-3);margin:10px 0 32px}
+  .ends span:last-child{text-align:right}
+  .bias{background:#fff;border-radius:20px;padding:22px 26px;margin-top:28px}
+  .bias p{margin:0}
+</style>
+</head>
+<body>
+
+<nav class="nav scrolled">
+  <div class="wrap">
+    <a class="brand" href="index.html">Weeb<b>Art</b>Bench</a>
+    <ul>
+      <li><a href="index.html#challenges">Challenges</a></li>
+      <li><a href="index.html#results">Results</a></li>
+      <li><a href="index.html#rules">Rules</a></li>
+      <li><a href="leaderboard.html" aria-current="page">Leaderboard</a></li>
+    </ul>
+  </div>
+</nav>
+
+<main>
+  <div class="wrap">
+    <header class="head">
+      <h1>Leaderboard.</h1>
+      <p>Every model, scored from 0 to 1000 on three pieces of art.</p>
+    </header>
+    <div class="seg-wrap"><div class="seg" id="seg" role="group" aria-label="Rank by"></div></div>
+    <div class="podium" id="podium"></div>
+    <h2>Full ranking</h2>
+    <p class="sub">Open a model to see each render, its marks and the reasons.</p>
+    <ol class="lb" id="list"></ol>
+  </div>
+
+  <section class="how" id="how">
+    <div class="wrap">
+      <h2>How scoring works</h2>
+      <div class="scale"></div>
+      <div class="ends"><span><b>0</b><br>Absolute dog water</span><span><b>1000</b><br>A gift to humanity</span></div>
+      <p>Each challenge has a professional-quality reference image that defines 1000. Renders get up to 200 points on each of five things, where 200 matches the reference. A model's overall score is the average of its three renders.</p>
+      <ul>
+        <li><b>Brief:</b> the framing and every element the prompt asked for</li>
+        <li><b>Form:</b> anatomy and structure</li>
+        <li><b>Detail:</b> materials, clothing, hair and line work</li>
+        <li><b>Light:</b> lighting, shading and clean rendering</li>
+        <li><b>Beauty:</b> overall appeal and style</li>
+      </ul>
+      <p>Every render was viewed on its own as a full-size screenshot, then marked against the reference. Motion wasn't scored.</p>
+      <div class="bias"><p><b>The judge is also a contestant.</b> Claude Opus 5.6 gave every score here, including its own. It knew which model made each render when it gave the final marks. Gaps of a few points are too small to mean much, so treat first and second place as a tie. Look at the renders and decide for yourself.</p></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>WeebArtBench</span>
+    <span>All subjects are adult characters. Renders are generated entirely by the models listed.</span>
+  </div>
+</footer>
+
+<script src="challenges.js"></script>
+<script src="results.js"></script>
+<script src="scores.js"></script>
+<script>
+(() => {
+  const C = window.WAB_CHALLENGES, K = window.WAB_CRITERIA;
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+  const shot = (m, id) => (m.shots && m.shots[id]) || `screenshots/${m.id}/${id}.webp`;
+  const file = (m, id) => (m.files && m.files[id]) || `results/${m.id}/${id}.html`;
+  const place = n => n === 1 ? "1st place" : n === 2 ? "2nd place" : n === 3 ? "3rd place" : `${n}th place`;
+  const seg = $("#seg");
+
+  function render(by){
+    seg.querySelectorAll("button").forEach(b => { b.setAttribute("aria-selected", b.dataset.by === by); b.setAttribute("aria-pressed", b.dataset.by === by); });
+    const list = window.WAB_rank(by), pic = by === "overall" ? "portrait" : by;
+    const bg = C.find(c => c.id === pic).bg;
+
+    $("#podium").innerHTML = list.slice(0, 3).map((r, i) => `
+      <a class="pod p${i + 1}" href="#m-${esc(r.model.id)}" data-open="${esc(r.model.id)}"><div class="pod-in">
+        <img class="pod-img" src="${esc(shot(r.model, pic))}" alt="${esc(r.model.name)}'s render" style="background:${bg}">
+        <div class="pod-body">
+          <div class="pod-place">${place(r.rank)}</div>
+          <div class="pod-name">${esc(r.model.name)}</div>
+          <div class="pod-lab">${esc(r.model.lab)}</div>
+          <div class="pod-score">${r.score}</div>
+        </div></div></a>`).join("");
+
+    $("#list").innerHTML = list.map(r => `
+      <li class="lb-row" data-rank="${r.rank}" id="m-${esc(r.model.id)}"><details>
+        <summary><div class="lb-main">
+          <span class="lb-rank">${r.rank}</span>
+          <img class="lb-thumb" src="${esc(shot(r.model, "portrait"))}" alt="" loading="lazy">
+          <span class="lb-name"><b>${esc(r.model.name)}</b><span>${esc(r.model.lab)}</span></span>
+          <span class="lb-bar"><i style="width:${r.score / 10}%"></i></span>
+          <span class="lb-score">${r.score}</span>
+        </div></summary>
+        <div class="runs">${C.map(c => { const d = r.detail[c.id]; return `
+          <div class="run">
+            <a href="${esc(file(r.model, c.id))}" target="_blank" rel="noopener"><img src="${esc(shot(r.model, c.id))}" alt="${esc(r.model.name)}, ${esc(c.title)}" loading="lazy" style="background:${c.bg}"></a>
+            <h3><span>${esc(c.title)}</span><span>${r.parts[c.id]}</span></h3>
+            <p>${esc(d.note)}</p>
+            <dl>${K.map((k, i) => `<dt>${esc(k)}</dt><dd>${d.marks[i]} / 200</dd>`).join("")}</dl>
+          </div>`; }).join("")}</div>
+      </details></li>`).join("");
+  }
+
+  [{ id: "overall", title: "Overall" }, ...C].forEach(c => {
+    const b = document.createElement("button");
+    b.type = "button"; b.dataset.by = c.id; b.textContent = c.title;
+    b.addEventListener("click", () => render(c.id));
+    seg.appendChild(b);
+  });
+  $("#podium").addEventListener("click", e => {
+    const a = e.target.closest("[data-open]"); if (!a) return;
+    document.getElementById("m-" + a.dataset.open).querySelector("details").open = true;
+  });
+  render("overall");
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+/* Ranking rows, shared by leaderboard.html and the top 5 on index.html. */
+:root{--gold:#b8860b;--silver:#7d8590;--bronze:#a8602c}
+.lb{list-style:none;margin:0 auto;padding:0;max-width:860px}
+.lb-row{scroll-margin-top:64px;border-top:1px solid var(--line)}
+.lb-row:last-child{border-bottom:1px solid var(--line)}
+.lb-main{display:grid;grid-template-columns:44px 52px minmax(0,1.1fr) minmax(0,1fr) 72px;gap:18px;align-items:center;padding:14px 12px;color:inherit}
+.lb-rank{font-size:17px;font-weight:600;color:var(--ink-3);text-align:center;font-variant-numeric:tabular-nums}
+.lb-thumb{width:52px;height:52px;border-radius:14px;object-fit:cover;object-position:50% 22%;display:block;background:#faf7f2}
+.lb-name b{display:block;font-size:17px;font-weight:600;letter-spacing:-.015em}
+.lb-name span{font-size:13px;color:var(--ink-3)}
+.lb-bar{height:8px;border-radius:8px;background:rgba(0,0,0,.07);overflow:hidden}
+.lb-bar i{display:block;height:100%;border-radius:8px;background:#a9b4c2}
+.lb-score{font-size:24px;font-weight:700;letter-spacing:-.03em;text-align:right;font-variant-numeric:tabular-nums}
+.lb-row[data-rank="1"] .lb-rank,.lb-row[data-rank="2"] .lb-rank,.lb-row[data-rank="3"] .lb-rank{
+  width:34px;height:34px;border-radius:50%;display:grid;place-items:center;margin:auto;color:#fff;font-size:15px;box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}
+.lb-row[data-rank="1"] .lb-rank{background:linear-gradient(145deg,#e2b53c,#a87408)}
+.lb-row[data-rank="2"] .lb-rank{background:linear-gradient(145deg,#a7afb9,#69717c)}
+.lb-row[data-rank="3"] .lb-rank{background:linear-gradient(145deg,#d08a55,#8f4b1d)}
+.lb-row[data-rank="1"] .lb-bar i{background:linear-gradient(90deg,#f0cf6b,#c8930f)}
+.lb-row[data-rank="2"] .lb-bar i{background:linear-gradient(90deg,#cfd5dc,#858e99)}
+.lb-row[data-rank="3"] .lb-bar i{background:linear-gradient(90deg,#e6b08a,#b0672f)}
+.lb-row[data-rank="1"] .lb-score{color:var(--gold)}
+.lb-row[data-rank="2"] .lb-score{color:var(--silver)}
+.lb-row[data-rank="3"] .lb-score{color:var(--bronze)}
+.lb-note{max-width:680px;margin:28px auto 0;text-align:center;font-size:14px;color:var(--ink-3)}
+@media (max-width:640px){
+  .lb-main{grid-template-columns:36px 44px minmax(0,1fr) auto;gap:12px;padding:12px 4px}
+  .lb-thumb{width:44px;height:44px}
+  .lb-bar{grid-column:3/-1;grid-row:2;height:6px}
+}

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WeebArtBench</title>
 <meta name="description" content="Three prompts. Zero libraries. A benchmark for how well AI models draw anime art from first principles.">
+<link rel="stylesheet" href="leaderboard.css">
 <style>
   :root{
     --ink:#1d1d1f; --ink-2:#424245; --ink-3:#6e6e73; --ink-4:#86868b;
@@ -34,13 +35,13 @@
   .brand{font-weight:600;font-size:19px;letter-spacing:-.02em;color:var(--ink)}
   .brand:hover{text-decoration:none}
   .brand b{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:600}
-  .nav ul{display:flex;gap:28px;list-style:none;margin:0;padding:0;font-size:13px}
+  .nav ul{display:flex;align-items:center;gap:clamp(14px,2.4vw,28px);list-style:none;margin:0;padding:0;font-size:13px}
   .nav ul a{color:var(--ink-2)}
   .nav ul a:hover{color:var(--ink);text-decoration:none}
-  .pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:980px;border:0;cursor:pointer;
+  .pill{white-space:nowrap;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 14px;border-radius:980px;border:0;cursor:pointer;
         background:var(--accent);color:#fff!important;font-size:12px;font-weight:500}
   .pill:hover{background:var(--accent-2);text-decoration:none}
-  @media (max-width:640px){.nav ul li:not(:last-child){display:none}}
+  @media (max-width:640px){.nav ul li:not(:nth-last-child(-n+2)){display:none}}
 
   /* ---------- hero ---------- */
   .hero{text-align:center;padding:120px 0 96px;overflow:hidden;position:relative}
@@ -49,7 +50,7 @@
                   radial-gradient(40% 40% at 70% 45%,rgba(106,141,255,.16),transparent 70%);
        filter:blur(10px)}
   .eyebrow{font-size:17px;font-weight:600;color:var(--ink-3);margin:0 0 14px;letter-spacing:-.01em}
-  .hero h1{font-size:clamp(56px,10vw,112px);line-height:1.02;letter-spacing:-.045em;font-weight:700;margin:0}
+  .hero h1{font-size:clamp(36px,11.5vw,112px);line-height:1.02;letter-spacing:-.045em;font-weight:700;margin:0}
   .hero h1 span{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
   .hero .lede{font-size:clamp(21px,2.6vw,28px);line-height:1.25;color:var(--ink-2);max-width:740px;margin:26px auto 0;font-weight:500;letter-spacing:-.02em}
   .cta{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;margin-top:40px}
@@ -212,6 +213,7 @@
       <li><a href="#challenges">Challenges</a></li>
       <li><a href="#results">Results</a></li>
       <li><a href="#rules">Rules</a></li>
+      <li><a href="leaderboard.html">Leaderboard</a></li>
       <li><a class="pill" href="#challenges">Get the prompts</a></li>
     </ul>
   </div>
@@ -241,6 +243,18 @@
       <p>Each prompt fixes the exact iframe size and background colour, so every render blends into this page as if it were transparent.</p>
     </div>
     <div class="challenges" id="challengeList"></div>
+  </div>
+</section>
+
+<section class="block" id="top5">
+  <div class="wrap">
+    <div class="head reveal">
+      <h2>Top five.</h2>
+      <p>Each render is scored from 0 to 1000. This is the average across all three challenges.</p>
+    </div>
+    <ol class="lb" id="top5List"></ol>
+    <div class="cta"><a class="btn primary" href="leaderboard.html">See all models</a></div>
+    <p class="lb-note">Scored by Claude Opus 5.6, which is also a contestant. <a href="leaderboard.html#how">How scoring works</a></p>
   </div>
 </section>
 
@@ -304,12 +318,23 @@
 
 <script src="challenges.js"></script>
 <script src="results.js"></script>
+<script src="scores.js"></script>
 <script>
 (() => {
   const C = window.WAB_CHALLENGES;
   const R = (window.WAB_RESULTS || []).filter(Boolean);
   const $ = (s, el = document) => el.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+
+  /* ---------- top five ---------- */
+  $("#top5List").innerHTML = window.WAB_rank("overall").slice(0, 5).map(r => `
+    <li class="lb-row" data-rank="${r.rank}"><div class="lb-main">
+      <span class="lb-rank">${r.rank}</span>
+      <img class="lb-thumb" src="${esc((r.model.shots && r.model.shots.portrait) || `screenshots/${r.model.id}/portrait.webp`)}" alt="" loading="lazy">
+      <span class="lb-name"><b>${esc(r.model.name)}</b><span>${esc(r.model.lab)}</span></span>
+      <span class="lb-bar"><i style="width:${r.score / 10}%"></i></span>
+      <span class="lb-score">${r.score}</span>
+    </div></li>`).join("");
 
   /* ---------- toast + clipboard ---------- */
   const toast = $("#toast"); let tt;
