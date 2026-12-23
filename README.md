@@ -47,24 +47,22 @@ Claude models were run in Claude Code, OpenAI models in Codex, and Google models
 
 ## Leaderboard
 
-Scores run from 0 (absolute dog water) to 1000 (a gift to humanity). The full page, with marks and reasons for every render, is [`leaderboard.html`](leaderboard.html).
+Scores run from 0 (absolute dog water) to 1000 (a gift to humanity). The full page is [`leaderboard.html`](leaderboard.html).
 
 | # | Model | Overall | Legs | Torso | Portrait |
 |--:|-------|--------:|-----:|------:|---------:|
-| 1 | **Claude Opus 5.6 Medium** | **692** | 702 | 672 | 703 |
-| 2 | **GPT 6.3 Astra Medium** | **690** | 710 | 637 | 722 |
-| 3 | **Claude Sonnet 5.6 Medium** | **587** | 622 | 600 | 540 |
-| 4 | GPT 6.2 Sol Medium | 574 | 583 | 518 | 620 |
-| 5 | GPT 6.2 Astra Medium | 561 | 660 | 440 | 583 |
-| 6 | Claude Opus 5.5 Medium | 509 | 610 | 482 | 436 |
-| 7 | Claude Sonnet 5.5 Medium | 442 | 420 | 481 | 426 |
-| 8 | Gemini 4 Neon Medium | 409 | 425 | 340 | 462 |
-| 9 | Claude Haiku 5.5 Medium | 190 | 305 | 78 | 186 |
-| 10 | GPT 6 Luna Medium | 67 | 52 | 44 | 104 |
+| 1 | **GPT 6.3 Astra Medium** | **350** | 650 | 100 | 300 |
+| 2 | **Claude Opus 5.6 Medium** | **317** | 450 | 300 | 200 |
+| 3 | **GPT 6.2 Sol Medium** | **233** | 250 | 200 | 250 |
+| 4 | Claude Sonnet 5.5 Medium | 217 | 250 | 250 | 150 |
+| 4 | GPT 6.2 Astra Medium | 217 | 350 | 50 | 250 |
+| 6 | Claude Sonnet 5.6 Medium | 200 | 350 | 100 | 150 |
+| 7 | Claude Opus 5.5 Medium | 150 | 300 | 50 | 100 |
+| 8 | Claude Haiku 5.5 Medium | 100 | 200 | 50 | 50 |
+| 8 | Gemini 4 Neon Medium | 100 | 150 | 50 | 100 |
+| 10 | GPT 6 Luna Medium | 50 | 50 | 50 | 50 |
 
-Each render gets up to 200 points for brief, form, detail, light and beauty, where 200 matches a professional-quality reference image for that challenge. Overall is the average of the three.
-
-**The judge is also a contestant:** Claude Opus 5.6 gave every score, including its own, and knew which model made each render. Treat gaps of a few points, including first and second place, as ties.
+A person scored every render against a professional-quality reference image that defines 1000. The renders were shuffled and the model names stayed hidden until all 30 scores were in. Overall is the average of the three, and equal scores share a place.
 
 ## Gallery
 
@@ -115,7 +113,7 @@ In the **Results** section, switch challenges with the tabs. The section's backg
    & "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --headless=new --hide-scrollbars --enable-unsafe-swiftshader --window-size=720,900 --virtual-time-budget=8000 --screenshot=shot.png http://localhost:8765/results/<model-id>/chest.html
    ```
 
-5. To put the model on the leaderboard, add its marks and notes for all three challenges to [`scores.js`](scores.js). Both pages update by themselves, but the README table is edited by hand.
+5. To put the model on the leaderboard, add its three scores to [`scores.js`](scores.js). Both pages update by themselves, but the README table is edited by hand.
 
 Before adding a file you didn't write, read it and check that it makes no network requests and doesn't reach into the parent page.
 
@@ -125,7 +123,7 @@ Before adding a file you didn't write, read it and check that it makes no networ
 index.html       landing page, prompts and results gallery
 challenges.js    challenge definitions; every prompt is built from here
 results.js       list of models shown in the gallery
-scores.js        marks and notes for every render, plus the ranking code
+scores.js        score for every render, plus the ranking code
 leaderboard.html full ranking with the reasons for each score
 leaderboard.css  ranking styles shared by both pages
 results/         one folder per model, three HTML files each

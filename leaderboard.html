@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Leaderboard · WeebArtBench</title>
-<meta name="description" content="Every WeebArtBench model ranked from 0 to 1000, with a score and a reason for each render.">
+<meta name="description" content="Every WeebArtBench model ranked from 0 to 1000, with a score for each render.">
 <link rel="stylesheet" href="leaderboard.css">
 <style>
   :root{
@@ -68,13 +68,15 @@
   .pod-name{font-size:19px;font-weight:600;letter-spacing:-.02em;margin-top:4px;line-height:1.25}
   .pod-lab{font-size:13px;color:var(--ink-3)}
   .pod-score{font-size:52px;font-weight:700;letter-spacing:-.045em;line-height:1;margin-top:14px;color:var(--m);font-variant-numeric:tabular-nums}
-  .pod.p1{--m:var(--gold);--ring:linear-gradient(160deg,#fff0b8,#d9a520 42%,#fbe39a 70%,#b8860b);order:2;box-shadow:0 26px 70px -18px rgba(201,150,20,.5)}
+  .pod.r1{--m:var(--gold);--ring:linear-gradient(160deg,#fff0b8,#d9a520 42%,#fbe39a 70%,#b8860b)}
+  .pod.p1{order:2;box-shadow:0 26px 70px -18px rgba(201,150,20,.5)}
   .pod.p1 .pod-in{background:linear-gradient(#fff,#fffaf0)}
   .pod.p1 .pod-body{padding:28px 16px 34px}
   .pod.p1 .pod-name{font-size:24px}
   .pod.p1 .pod-score{font-size:76px;background:linear-gradient(160deg,#dba91f,#94670a);-webkit-background-clip:text;background-clip:text;color:transparent}
   .pod.p2{order:1}
-  .pod.p3{--m:var(--bronze);--ring:linear-gradient(160deg,#f8dcc6,#b8713d 45%,#eebf9c);order:3}
+  .pod.p3{order:3}
+  .pod.r3{--m:var(--bronze);--ring:linear-gradient(160deg,#f8dcc6,#b8713d 45%,#eebf9c)}
   @media (max-width:760px){
     .podium{grid-template-columns:1fr;max-width:380px;margin-inline:auto}
     .pod.p1,.pod.p2,.pod.p3{order:0}
@@ -90,9 +92,6 @@
   .runs{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;padding:14px 12px 34px}
   .run img{width:100%;height:240px;object-fit:contain;border-radius:16px;display:block}
   .run h3{display:flex;justify-content:space-between;gap:8px;font-size:15px;margin:12px 0 4px}
-  .run p{font-size:14px;color:var(--ink-3);margin:0 0 10px;line-height:1.4}
-  .run dl{display:grid;grid-template-columns:1fr auto;gap:2px 10px;margin:0;font-size:13px;color:var(--ink-3)}
-  .run dd{margin:0;color:var(--ink-2);font-variant-numeric:tabular-nums}
   @media (max-width:640px){.runs{grid-template-columns:1fr}}
 
   .how{background:var(--soft);margin-top:104px;padding:88px 0}
@@ -101,8 +100,6 @@
   .scale{height:14px;border-radius:14px;background:linear-gradient(90deg,#7a5b43,#c9a27e 25%,#ff6a88 50%,#c86dd7 68%,#6a8dff 84%,#3cc6ff);margin-top:36px}
   .ends{display:flex;justify-content:space-between;gap:24px;font-size:14px;color:var(--ink-3);margin:10px 0 32px}
   .ends span:last-child{text-align:right}
-  .bias{background:#fff;border-radius:20px;padding:22px 26px;margin-top:28px}
-  .bias p{margin:0}
 </style>
 </head>
 <body>
@@ -128,7 +125,7 @@
     <div class="seg-wrap"><div class="seg" id="seg" role="group" aria-label="Rank by"></div></div>
     <div class="podium" id="podium"></div>
     <h2>Full ranking</h2>
-    <p class="sub">Open a model to see each render, its marks and the reasons.</p>
+    <p class="sub">Open a model to see each render and its score.</p>
     <ol class="lb" id="list"></ol>
   </div>
 
@@ -137,16 +134,9 @@
       <h2>How scoring works</h2>
       <div class="scale"></div>
       <div class="ends"><span><b>0</b><br>Absolute dog water</span><span><b>1000</b><br>A gift to humanity</span></div>
-      <p>Each challenge has a professional-quality reference image that defines 1000. Renders get up to 200 points on each of five things, where 200 matches the reference. A model's overall score is the average of its three renders.</p>
-      <ul>
-        <li><b>Brief:</b> the framing and every element the prompt asked for</li>
-        <li><b>Form:</b> anatomy and structure</li>
-        <li><b>Detail:</b> materials, clothing, hair and line work</li>
-        <li><b>Light:</b> lighting, shading and clean rendering</li>
-        <li><b>Beauty:</b> overall appeal and style</li>
-      </ul>
-      <p>Every render was viewed on its own as a full-size screenshot, then marked against the reference. Motion wasn't scored.</p>
-      <div class="bias"><p><b>The judge is also a contestant.</b> Claude Opus 5.6 gave every score here, including its own. It knew which model made each render when it gave the final marks. Gaps of a few points are too small to mean much, so treat first and second place as a tie. Look at the renders and decide for yourself.</p></div>
+      <p>Each challenge has a professional-quality reference image that defines 1000. Every render gets one score against that reference, and a model's overall score is the average of its three. Models with the same score share a place.</p>
+      <p>A person scored all 30 renders, one at a time, from full-size screenshots shown next to the reference. The order was shuffled and the model names stayed hidden until every score was in. Motion wasn't scored.</p>
+      <p>These are one person's opinions, so look at the renders and decide for yourself.</p>
     </div>
   </section>
 </main>
@@ -163,7 +153,7 @@
 <script src="scores.js"></script>
 <script>
 (() => {
-  const C = window.WAB_CHALLENGES, K = window.WAB_CRITERIA;
+  const C = window.WAB_CHALLENGES;
   const $ = s => document.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
   const shot = (m, id) => (m.shots && m.shots[id]) || `screenshots/${m.id}/${id}.webp`;
@@ -177,10 +167,10 @@
     const bg = C.find(c => c.id === pic).bg;
 
     $("#podium").innerHTML = list.slice(0, 3).map((r, i) => `
-      <a class="pod p${i + 1}" href="#m-${esc(r.model.id)}" data-open="${esc(r.model.id)}"><div class="pod-in">
+      <a class="pod p${i + 1} r${r.rank}" href="#m-${esc(r.model.id)}" data-open="${esc(r.model.id)}"><div class="pod-in">
         <img class="pod-img" src="${esc(shot(r.model, pic))}" alt="${esc(r.model.name)}'s render" style="background:${bg}">
         <div class="pod-body">
-          <div class="pod-place">${place(r.rank)}</div>
+          <div class="pod-place">${place(r.rank)}${list.some(o => o !== r && o.rank === r.rank) ? " (tied)" : ""}</div>
           <div class="pod-name">${esc(r.model.name)}</div>
           <div class="pod-lab">${esc(r.model.lab)}</div>
           <div class="pod-score">${r.score}</div>
@@ -195,13 +185,11 @@
           <span class="lb-bar"><i style="width:${r.score / 10}%"></i></span>
           <span class="lb-score">${r.score}</span>
         </div></summary>
-        <div class="runs">${C.map(c => { const d = r.detail[c.id]; return `
+        <div class="runs">${C.map(c => `
           <div class="run">
             <a href="${esc(file(r.model, c.id))}" target="_blank" rel="noopener"><img src="${esc(shot(r.model, c.id))}" alt="${esc(r.model.name)}, ${esc(c.title)}" loading="lazy" style="background:${c.bg}"></a>
             <h3><span>${esc(c.title)}</span><span>${r.parts[c.id]}</span></h3>
-            <p>${esc(d.note)}</p>
-            <dl>${K.map((k, i) => `<dt>${esc(k)}</dt><dd>${d.marks[i]} / 200</dd>`).join("")}</dl>
-          </div>`; }).join("")}</div>
+          </div>`).join("")}</div>
       </details></li>`).join("");
   }
 
