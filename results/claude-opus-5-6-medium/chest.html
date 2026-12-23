@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beach Torso</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#E8F1F8}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%;background:#E8F1F8}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+/* ------------------------------------------------------------------ *
+ *  1. Implicit body model (metres, y = 0 at the navel, +z = front)    *
+ * ------------------------------------------------------------------ */
+const {sqrt, abs, min, max, exp, sin, cos, PI, hypot, floor} = Math;
+const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+const sstep = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+function smin(a, b, k) { const h = max(k - abs(a - b), 0) / k; return min(a, b) - h * h * h * k / 6; }
+function smax(a, b, k) { return -smin(-a, -b, k); }
+
+// Torso cross-section profile: y, half width, front depth, back depth
+const PROFILE = [
+  [-0.30, .172, .082, .105], [-0.18, .166, .086, .100], [-0.10, .148, .086, .084],
+  [-0.03, .127, .081, .072], [0.04, .1165, .077, .069], [0.10, .122, .081, .076],
+  [0.17, .1335, .087, .087], [0.24, .139, .086, .094], [0.30, .134, .074, .092],
+  [0.345, .114, .056, .080], [0.385, .068, .028, .064], [0.43, .010, .004, .020]];
+const TN = 512, TY0 = -0.3, TY1 = 0.43, TAB = new Float64Array((TN + 1) * 3);
+for (let i = 0; i <= TN; i++) {
+  const y = TY0 + (TY1 - TY0) * i / TN;
+  let k = 0; while (k < PROFILE.length - 2 && PROFILE[k + 1][0] < y) k++;
+  const p1 = PROFILE[k], p2 = PROFILE[k + 1], p0 = PROFILE[max(k - 1, 0)], p3 = PROFILE[min(k + 2, PROFILE.length - 1)];
+  const w = p2[0] - p1[0], t = (y - p1[0]) / w;
+  for (let c = 1; c < 4; c++) {
+    const m1 = (p2[c] - p0[c]) / max(p2[0] - p0[0], 1e-6) * w, m2 = (p3[c] - p1[c]) / max(p3[0] - p1[0], 1e-6) * w;
+    const t2 = t * t, t3 = t2 * t;
+    TAB[i * 3 + c - 1] = (2 * t3 - 3 * t2 + 1) * p1[c] + (t3 - 2 * t2 + t) * m1 + (3 * t2 - 2 * t3) * p2[c] + (t3 - t2) * m2;
+  }
+}
+// tapered capsule
+function cone(x, y, z, ax, ay, az, bx, by, bz, r1, r2) {
+  const dx = bx - ax, dy = by - ay, dz = bz - az, px = x - ax, py = y - ay, pz = z - az;
+  const t = clamp((px * dx + py * dy + pz * dz) / (dx * dx + dy * dy + dz * dz), 0, 1);
+  const qx = px - dx * t, qy = py - dy * t, qz = pz - dz * t;
+  return sqrt(qx * qx + qy * qy + qz * qz) - (r1 + (r2 - r1) * t);
+}
+function ell(x, y, z, a, b, c) {
+  const k0 = sqrt(x * x / (a * a) + y * y / (b * b) + z * z / (c * c));
+  const k1 = sqrt(x * x / (a * a * a * a) + y * y / (b * b * b * b) + z * z / (c * c * c * c));
+  return k1 < 1e-6 ? -min(a, b, c) : k0 * (k0 - 1) / k1;
+}
+function body(X, y, z, arms) {
+  const x = sqrt(X * X + 1e-6);                       // softly mirrored
+  // torso
+  const f = clamp((y - TY0) / (TY1 - TY0), 0, 1) * TN, i = min(f | 0, TN - 1), t = f - i, o = i * 3;
+  const W = TAB[o] + (TAB[o + 3] - TAB[o]) * t, F = TAB[o + 1] + (TAB[o + 4] - TAB[o + 1]) * t, B = TAB[o + 2] + (TAB[o + 5] - TAB[o + 2]) * t;
+  const s = sstep(-0.03, 0.03, z), D = B + (F - B) * s;
+  const ux = x / W, uz = abs(z) / D, k0 = Math.pow(Math.pow(ux, 2.3) + Math.pow(uz, 2.3), 1 / 2.3);
+  const gl = hypot(ux / W, uz / D) / max(hypot(ux, uz), 1e-5);
+  let d = (k0 - 1) / max(gl, 1);
+  if (y > TY1) d = max(d, y - TY1);
+  // abdominal relief
+  if (z > 0 && y < 0.17) {
+    const up = sstep(0.17, 0.09, y), lo = sstep(-0.20, -0.05, y);
+    d += up * lo * (0.0026 * exp(-(x * x) / 0.00009) * sstep(-0.05, 0.03, y)
+       + 0.0022 * exp(-((x - 0.056 - y * 0.06) ** 2) / 0.00022)
+       - 0.0016 * exp(-((x - 0.028) ** 2) / 0.0005) * (0.7 + 0.3 * cos((y - 0.012) * 2 * PI / 0.062)));
+    // costal arch
+    const arch = 0.150 - x * x * 7.5 - x * 0.35;
+    d += -0.0016 * exp(-((y - arch) ** 2) / 0.00050) * sstep(0.012, 0.045, x) * sstep(0.12, 0.08, x);
+    // navel
+    const nx = x / 0.0052, ny = (y - 0.001) / 0.0092;
+    d += 0.0085 * exp(-(nx * nx + ny * ny) * 0.75) - 0.0012 * exp(-((x / 0.010) ** 2 + ((y - 0.013) / 0.005) ** 2));
+  }
+  // neck, trapezius, jaw / head
+  d = smin(d, cone(x, y, z, 0, 0.33, -0.030, 0, 0.53, 0.004, 0.0470, 0.0445), 0.055);
+  d = smin(d, cone(x, y, z, 0.022, 0.415, -0.045, 0.150, 0.336, -0.030, 0.026, 0.026), 0.060);
+  d = smin(d, ell(x, y - 0.605, z - 0.012, 0.070, 0.105, 0.088), 0.022);
+  d = smin(d, cone(x, y, z, 0.050, 0.545, 0.010, 0.004, 0.512, 0.076, 0.016, 0.013), 0.030);
+  // sternomastoid
+  d = smin(d, cone(x, y, z, 0.013, 0.360, 0.034, 0.047, 0.515, -0.014, 0.0070, 0.0115), 0.020);
+  // pectoral sweep to the armpit
+  d = smin(d, cone(x, y, z, 0.060, 0.285, 0.040, 0.150, 0.306, 0.004, 0.030, 0.030), 0.050);
+  // breast: a teardrop, full below and tapering into the upper chest
+  let b = ell(x - 0.0695, y - 0.196 - (z - 0.08) * 0.05, z - 0.083, 0.0580, 0.0560, 0.0525);
+  b = smin(b, cone(x, y, z, 0.066, 0.212, 0.082, 0.062, 0.292, 0.046, 0.043, 0.020), 0.055);
+  b = smin(b, cone(x, y, z, 0.086, 0.205, 0.068, 0.128, 0.275, 0.022, 0.040, 0.026), 0.050);  // axillary tail
+  d = smin(d, b, 0.040);
+  if (arms) {
+    let a = ell(x - 0.166, y - 0.314, z + 0.014, 0.044, 0.052, 0.046);
+    a = smin(a, cone(x, y, z, 0.172, 0.300, -0.016, 0.209, 0.045, -0.034, 0.0395, 0.0300), 0.040);
+    a = smin(a, cone(x, y, z, 0.209, 0.045, -0.034, 0.222, -0.19, 0.020, 0.0300, 0.024), 0.012);
+    d = smin(d, a, 0.042);
+  } else d = smin(d, ell(x - 0.150, y - 0.320, z + 0.014, 0.044, 0.045, 0.044), 0.03);
+  // clavicles (gentle S curve) and the hollows around them
+  let c = cone(x, y, z, 0.017, 0.348, 0.050, 0.072, 0.355, 0.045, 0.0075, 0.0065);
+  c = smin(c, cone(x, y, z, 0.072, 0.355, 0.045, 0.140, 0.360, 0.012, 0.0065, 0.0080), 0.020);
+  d = smax(d, -ell(x - 0.070, y - 0.383, z - 0.030, 0.034, 0.013, 0.022), 0.034);
+  d = smin(d, cone(x, y, z, 0.050, 0.320, 0.022, 0.130, 0.322, 0.000, 0.024, 0.026), 0.05);
+  d = smin(d, c, 0.018);
+  d = smax(d, -ell(x, y - 0.364, z - 0.052, 0.012, 0.014, 0.012), 0.026);
+  return d;
+}
+const E = 0.0011;
+function grad(x, y, z, arms, g) {
+  const a = body(x + E, y - E, z - E, arms), b = body(x - E, y - E, z + E, arms), c = body(x - E, y + E, z - E, arms), d = body(x + E, y + E, z + E, arms);
+  g[0] = a - b - c + d; g[1] = -a - b + c + d; g[2] = -a + b - c + d;
+  const l = hypot(g[0], g[1], g[2]) || 1; g[3] = l / (4 * E); g[0] /= l; g[1] /= l; g[2] /= l;
+}
+
+/* ------------------------------------------------------------------ *
+ *  2. Mesh generation: sparse naive surface nets                      *
+ * ------------------------------------------------------------------ */
+function buildBody() {
+  const h = 0.005, C = 4, ox = -0.28, oy = -0.18, oz = -0.16;
+  const nx = 112 + 1, ny = 180 + 1, nz = 68 + 1, sy = nx, sz = nx * ny;
+  const V = new Float32Array(nx * ny * nz).fill(1), done = new Uint8Array(V.length);
+  const blocks = [];
+  for (let k = 0; k < nz - 1; k += C) for (let j = 0; j < ny - 1; j += C) for (let i = (nx - 1) / 2; i < nx - 1; i += C) {
+    if (abs(body(ox + (i + 2) * h, oy + (j + 2) * h, oz + (k + 2) * h, true)) > 0.021) continue;
+    blocks.push([i, j, k], [nx - 1 - i - C, j, k]);
+    for (let c = 0; c <= C; c++) for (let b = 0; b <= C; b++) for (let a = 0; a <= C; a++) {
+      const id = i + a + (j + b) * sy + (k + c) * sz; if (done[id]) continue; done[id] = 1;
+      const v = body(ox + (i + a) * h, oy + (j + b) * h, oz + (k + c) * h, true);
+      V[id] = v; V[nx - 1 - i - a + (j + b) * sy + (k + c) * sz] = v;
+    }
+  }
+  const vid = new Int32Array(V.length).fill(-1), pos = [], idx = [], cells = [];
+  const co = [0, 1, sy, sy + 1, sz, sz + 1, sz + sy, sz + sy + 1];
+  const ed = [0,1, 2,3, 4,5, 6,7, 0,2, 1,3, 4,6, 5,7, 0,4, 1,5, 2,6, 3,7];
+  for (const [bi, bj, bk] of blocks) for (let c = 0; c < C; c++) for (let b = 0; b < C; b++) for (let a = 0; a < C; a++) {
+    const i = bi + a, j = bj + b, k = bk + c, id = i + j * sy + k * sz;
+    let m = 0; for (let q = 0; q < 8; q++) if (V[id + co[q]] < 0) m |= 1 << q;
+    if (m === 0 || m === 255) continue;
+    let x = 0, y = 0, z = 0, n = 0;
+    for (let e = 0; e < 24; e += 2) {
+      const p = ed[e], q = ed[e + 1]; if (((m >> p) & 1) === ((m >> q) & 1)) continue;
+      const v0 = V[id + co[p]], v1 = V[id + co[q]], t = v0 / (v0 - v1);
+      x += (p & 1) + ((q & 1) - (p & 1)) * t; y += (p >> 1 & 1) + ((q >> 1 & 1) - (p >> 1 & 1)) * t; z += (p >> 2) + ((q >> 2) - (p >> 2)) * t; n++;
+    }
+    vid[id] = pos.length / 3; cells.push(i, j, k);
+    pos.push(ox + (i + x / n) * h, oy + (j + y / n) * h, oz + (k + z / n) * h);
+  }
+  for (let q = 0; q < cells.length; q += 3) {
+    const i = cells[q], j = cells[q + 1], k = cells[q + 2], id = i + j * sy + k * sz, s0 = V[id] < 0;
+    const quad = (o, u, v) => {
+      const s1 = V[id + o] < 0; if (s0 === s1) return;
+      const a = vid[id], b = vid[id - u], c = vid[id - u - v], d = vid[id - v];
+      if (a < 0 || b < 0 || c < 0 || d < 0) return;
+      if (s0) idx.push(a, b, c, a, c, d); else idx.push(a, c, b, a, d, c);
+    };
+    if (j && k) quad(1, sy, sz);
+    if (k && i) quad(sy, sz, 1);
+    if (i && j) quad(sz, 1, sy);
+  }
+  const n = pos.length / 3, P = new Float32Array(pos), N = new Float32Array(n * 3), A = new Float32Array(n), g = [0, 0, 0, 1];
+  const half = (nx - 1) / 2;
+  for (let q = 0; q < n; q++) {                       // solve one side, mirror the other
+    if (cells[q * 3] < half) continue;
+    const o = q * 3; let x = P[o], y = P[o + 1], z = P[o + 2];
+    grad(x, y, z, true, g);
+    const d = clamp(body(x, y, z, true) / max(g[3], 0.4), -h * .6, h * .6);
+    x -= g[0] * d; y -= g[1] * d; z -= g[2] * d; P[o] = x; P[o + 1] = y; P[o + 2] = z;
+    grad(x, y, z, true, g); N[o] = g[0]; N[o + 1] = g[1]; N[o + 2] = g[2];
+    let oc = 0, w = 1;
+    for (let r = 0.007; r < 0.09; r *= 2.1) { oc += w * max(0, r - body(x + g[0] * r, y + g[1] * r, z + g[2] * r, true)) / r; w *= 0.8; }
+    A[q] = clamp(1 - oc * 0.42, 0, 1);
+    const m = vid[nx - 2 - cells[o] + cells[o + 1] * sy + cells[o + 2] * sz]; if (m < 0) continue;
+    const w2 = m * 3; P[w2] = -x; P[w2 + 1] = y; P[w2 + 2] = z; N[w2] = -g[0]; N[w2 + 1] = g[1]; N[w2 + 2] = g[2]; A[m] = A[q];
+  }
+  return {P, N, A, I: new Uint32Array(idx)};
+}
+
+/* ------------------------------------------------------------------ *
+ *  3. Swimwear: cups cut from an offset shell, cords relaxed on body  *
+ * ------------------------------------------------------------------ */
+const APEX = [0.0640, 0.291], BIN = [0.0125, 0.1420], BOUT = [0.1170, 0.1440];
+function buildCups(m) {
+  const map = new Map(), P = [], N = [], A = [], I = [];
+  const add = v => {
+    let r = map.get(v); if (r !== undefined) return r;
+    const o = v * 3, t = 0.0021; r = P.length / 3; map.set(v, r);
+    P.push(m.P[o] + m.N[o] * t, m.P[o + 1] + m.N[o + 1] * t, m.P[o + 2] + m.N[o + 2] * t);
+    N.push(m.N[o], m.N[o + 1], m.N[o + 2]); A.push(m.A[v]); return r;
+  };
+  const inside = v => { const o = v * 3, x = abs(m.P[o]), y = m.P[o + 1]; return m.P[o + 2] > 0.02 && x < 0.16 && y > 0.12 && y < 0.315; };
+  for (let i = 0; i < m.I.length; i += 3) {
+    const a = m.I[i], b = m.I[i + 1], c = m.I[i + 2];
+    if (inside(a) && inside(b) && inside(c)) I.push(add(a), add(b), add(c));
+  }
+  return {P: new Float32Array(P), N: new Float32Array(N), A: new Float32Array(A), I: new Uint32Array(I)};
+}
+// A cord under tension: Laplacian shortening + push-out against the body
+function relaxCord(ctrl, n, r, iters, closed) {
+  const pts = [], g = [0, 0, 0, 1], m = ctrl.length;
+  for (let i = 0; i < n; i++) {
+    const f = closed ? i / n * m : i / (n - 1) * (m - 1), k = min(floor(f), closed ? m - 1 : m - 2), t = f - k;
+    const at = q => ctrl[closed ? (q + m) % m : clamp(q, 0, m - 1)];
+    const a = at(k - 1), b = at(k), c = at(k + 1), d = at(k + 2);
+    pts.push([0, 1, 2].map(j => 0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t * t * t)));
+  }
+  const push = (p, snap) => {
+    const d = body(p[0], p[1], p[2], false) - r;
+    if (d < 0 || snap) { grad(p[0], p[1], p[2], false, g); let s = d / max(g[3], 0.4);
+      if (closed) { g[1] = 0; const q = hypot(g[0], g[2]) || 1; s /= max(q * q, 0.15); s = clamp(s, -0.02, 0.02); }
+      p[0] -= g[0] * s; p[1] -= g[1] * s; p[2] -= g[2] * s; }
+  };
+  for (let q = 0; q < 3; q++) for (const p of pts) push(p, true);
+  for (let it = 0; it < iters; it++) for (let i = closed ? 0 : 1; i < (closed ? n : n - 1); i++) {
+    const p = pts[i], a = pts[(i + n - 1) % n], b = pts[(i + 1) % n];
+    const ky = closed ? 0.0 : 0.5;
+    p[0] += ((a[0] + b[0]) / 2 - p[0]) * 0.5; p[1] += ((a[1] + b[1]) / 2 - p[1]) * ky; p[2] += ((a[2] + b[2]) / 2 - p[2]) * 0.5;
+    push(p, false);
+  }
+  return pts;
+}
+function tube(out, pts, r, flat, closed) {
+  const S = 10, n = pts.length, base = out.P.length / 3, g = [0, 0, 0, 1], up = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], a = pts[closed ? (i + n - 1) % n : max(i - 1, 0)], b = pts[closed ? (i + 1) % n : min(i + 1, n - 1)];
+    let tx = b[0] - a[0], ty = b[1] - a[1], tz = b[2] - a[2]; let l = hypot(tx, ty, tz) || 1; tx /= l; ty /= l; tz /= l;
+    grad(p[0], p[1], p[2], false, g);
+    if (i) for (let q = 0; q < 3; q++) g[q] = up[q] + (g[q] - up[q]) * 0.12;      // damp cord twist
+    for (let q = 0; q < 3; q++) up[q] = g[q];
+    const dt = g[0] * tx + g[1] * ty + g[2] * tz; let ux = g[0] - tx * dt, uy = g[1] - ty * dt, uz = g[2] - tz * dt; l = hypot(ux, uy, uz) || 1; ux /= l; uy /= l; uz /= l;
+    const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux;
+    for (let s = 0; s < S; s++) {
+      const c = cos(s / S * 2 * PI), q = sin(s / S * 2 * PI);
+      out.P.push(p[0] + (ux * c + vx * q * flat) * r, p[1] + (uy * c + vy * q * flat) * r, p[2] + (uz * c + vz * q * flat) * r);
+      out.N.push(ux * c + vx * q / flat, uy * c + vy * q / flat, uz * c + vz * q / flat);
+      out.A.push(0.72 + 0.28 * c);
+      const i2 = (i + 1) % n; if (i === n - 1 && !closed) continue;
+      const s2 = (s + 1) % S, A = base + i * S + s, B = base + i * S + s2, C = base + i2 * S + s, D = base + i2 * S + s2;
+      out.I.push(A, B, C, B, D, C);
+    }
+  }
+}
+function buildCords() {
+  const o = {P: [], N: [], A: [], I: []};
+  for (const s of [-1, 1]) {
+    const half = [[APEX[0], APEX[1] - 0.004, 0.10], [0.061, 0.315, 0.08], [0.057, 0.350, 0.055], [0.053, 0.385, 0.02], [0.048, 0.408, -0.03], [0.030, 0.418, -0.08], [0.0, 0.420, -0.09]].map(p => [p[0] * s, p[1], p[2]]);
+    tube(o, relaxCord(half, 72, 0.0024, 200, false), 0.0021, 1.5, false);
+  }
+  // under-bust cord, all the way around the ribcage
+  const ring = [];
+  for (let i = 0; i < 48; i++) {
+    const a = i / 48 * 2 * PI, fr = cos(a);
+    const x = sin(a) * 0.15, y = 0.1420 + 0.0060 * min(1, abs(sin(a)) * 1.05) + (fr < 0 ? 0.004 * -fr : 0);
+    ring.push([x, y, fr * (fr > 0 ? 0.13 : 0.11)]);
+  }
+  tube(o, relaxCord(ring, 180, 0.0030, 110, true), 0.0021, 1.4, true);
+  return {P: new Float32Array(o.P), N: new Float32Array(o.N), A: new Float32Array(o.A), I: new Uint32Array(o.I)};
+}
+
+/* ------------------------------------------------------------------ *
+ *  4. Shaders                                                         *
+ * ------------------------------------------------------------------ */
+const POSE = `
+uniform float uT;
+vec3 breathe(vec3 p){
+  float b = sin(uT*1.35)*.5+.5;
+  float ch = exp(-pow((p.y-.23)/.10,2.)) * smoothstep(.20,.14,abs(p.x));
+  float be = exp(-pow((p.y-.03)/.07,2.)) * smoothstep(.17,.13,abs(p.x));
+  p.z += ch*b*.0042*smoothstep(-.03,.08,p.z) + be*b*.0016*smoothstep(0.,.07,p.z);
+  p.x *= 1. + ch*b*.010;
+  p.y += smoothstep(.05,.33,p.y)*b*.0022;
+  return p;
+}
+mat3 roll(float y){                       // contrapposto: shoulders counter-tilt the waist
+  float a = .050*smoothstep(-.05,.36,y) - .012 + .008*sin(uT*.41);
+  float c=cos(a), s=sin(a); return mat3(c,s,0., -s,c,0., 0.,0.,1.);
+}
+vec3 pose(vec3 p){
+  p = breathe(p);
+  vec3 q = p-vec3(0.,.12,0.); q = roll(p.y)*q + vec3(0.,.12,0.);
+  q.x += .010*smoothstep(-.15,.25,p.y) + .0025*sin(uT*.41);
+  return q;
+}`;
+const CUPMASK = `
+const vec2 APEX=vec2(${APEX}), BIN=vec2(${BIN}), BOUT=vec2(${BOUT});
+float smx(float a,float b,float k){float h=max(k-abs(a-b),0.)/k;return max(a,b)+h*h*h*k/6.;}
+float edge(vec2 p,vec2 a,vec2 b,float bow){vec2 d=b-a;float l=length(d);float t=clamp(dot(p-a,d)/(l*l),0.,1.);
+  return ((p.x-a.x)*d.y-(p.y-a.y)*d.x)/l - bow*4.*t*(1.-t);}
+vec3 cupEdges(vec3 q){ vec2 p=vec2(abs(q.x),q.y);
+  return vec3(-edge(p,APEX,BOUT,0.)-.0215*sin(3.14159*clamp((APEX.y-p.y)/(APEX.y-BOUT.y),0.,1.)),
+              -edge(p,BIN,APEX,0.)-.0050*sin(3.14159*clamp((APEX.y-p.y)/(APEX.y-BIN.y),0.,1.)),
+               edge(p,BIN,BOUT,0.)-.0010); }
+float cup(vec3 q){ vec3 e=cupEdges(q); return smx(smx(e.x,e.y,.004),e.z,.004); }`;
+
+const VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in float aO;
+uniform mat4 uM,uVP,uL; ${POSE}
+out vec3 vR,vW,vN; out vec4 vS; out float vO;
+void main(){
+  vec4 w = uM*vec4(pose(aP),1.);
+  vR=aP; vW=w.xyz; vN=mat3(uM)*(roll(aP.y)*aN); vS=uL*w; vO=aO; gl_Position=uVP*w;
+}`;
+const FS_DEPTH = `#version 300 es
+precision highp float; in vec3 vR; uniform int uK; ${CUPMASK}
+void main(){ if(uK==1 && cup(vR)>0.) discard; }`;
+const FS = `#version 300 es
+precision highp float; precision highp sampler2DShadow;
+in vec3 vR,vW,vN; in vec4 vS; in float vO; out vec4 o;
+uniform int uK; uniform vec3 uEye,uSun; uniform sampler2DShadow uSh; uniform sampler2D uShD;
+${CUPMASK}
+float hash(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float noise(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+ return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}
+vec3 lin(vec3 c){return pow(c,vec3(2.2));}
+// percentage-closer soft shadows on our own depth map
+float shadow(vec3 n){
+  vec3 s=vS.xyz*.5+.5; float nl=max(dot(n,uSun),0.);
+  if(dot(n,uSun)<-.40) return 0.;               // facing away: nothing to filter
+  float bias=.0010+.0022*(1.-nl);
+  float a=6.2831*fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+  float bl=0.,bn=0.;
+  for(int i=0;i<7;i++){float r=sqrt((float(i)+.5)/7.)*.014,t=a+float(i)*2.39996;
+    float d=texture(uShD,s.xy+r*vec2(cos(t),sin(t))).r; if(d<s.z-bias*1.5){bl+=d;bn+=1.;}}
+  if(bn<.5) return 1.;
+  float pen=clamp((s.z-bl/bn)*.13,.0011,.013), v=0.;
+  for(int i=0;i<14;i++){float r=sqrt((float(i)+.5)/14.)*pen,t=a+float(i)*2.39996;
+    v+=texture(uSh,vec3(s.xy+r*vec2(cos(t),sin(t)),s.z-bias-r*.25));}
+  return v/14.;
+}
+vec3 bump(vec3 n,float h){                    // screen-space surface-gradient bump
+  vec3 dx=dFdx(vW),dy=dFdy(vW),r1=cross(dy,n),r2=cross(n,dx); float det=dot(dx,r1);
+  vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2); return normalize(abs(det)*n-g);
+}
+float ggx(float nh,float r){float a=r*r,d=nh*nh*(a*a-1.)+1.;return a*a/(3.14159*d*d);}
+void main(){
+  vec3 n=normalize(vN), v=normalize(uEye-vW), h=normalize(v+uSun); float alpha=1.;
+  vec3 col;
+  vec3 sunC=vec3(1.,.92,.79)*2.35, skyC=vec3(.60,.76,1.)*.70, sandC=vec3(1.,.80,.60)*.44;
+  if(uK==0){
+    // ---- skin ----
+    float sh=shadow(n), nl=dot(n,uSun), ao=vO;
+    vec3 alb=lin(vec3(.950,.735,.640));
+    float blot=noise(vR*38.)*.6+noise(vR*90.)*.4;
+    alb*=mix(vec3(1.),vec3(1.02,.965,.95),blot*.7);
+    float blush=exp(-pow(length((vec3(abs(vR.x),vR.yz)-vec3(.175,.33,.01))/vec3(.05,.045,.06)),2.))*.55
+      + exp(-pow(length((vec3(abs(vR.x),vR.yz)-vec3(.05,.352,.045))/vec3(.06,.012,.03)),2.))*.35;
+    alb*=mix(vec3(1.),vec3(1.0,.86,.82),blush);
+    float nv=exp(-dot(vR.xy/vec2(.0050,.0085),vR.xy/vec2(.0050,.0085)))*step(0.,vR.z);
+    alb*=mix(vec3(1.),vec3(.74,.48,.40),nv*.8);
+    // wrapped diffusion: red travels furthest past the terminator
+    vec3 wr=vec3(.38,.17,.11);
+    vec3 dif=clamp((nl+wr)/(1.+wr),0.,1.); dif=dif*dif*(3.-2.*dif)*.35+dif*.65;
+    vec3 shc=pow(vec3(sh),vec3(.62,1.,1.18));
+    float self=smoothstep(-.05,.25,nl);
+    shc=mix(vec3(1.)*max(shc,vec3(.0)),shc,self);
+    vec3 aoc=pow(vec3(clamp(ao,.02,1.)),vec3(.62,.95,1.08));
+    float up=n.y*.5+.5;
+    vec3 amb=mix(sandC,skyC,smoothstep(.15,.95,up))+vec3(.20,.19,.20);
+    float fl=max(dot(n,normalize(vec3(.75,.12,.55))),0.);
+    amb+=vec3(.62,.74,.92)*.32*fl;
+    col=alb*(sunC*dif*shc*mix(vec3(1.),aoc,.35)+amb*aoc);
+    col+=alb*vec3(.55,.13,.06)*(1.-sh)*smoothstep(-.35,.5,nl)*.22*ao;   // light bleeding under shadows
+    float nv2=max(dot(n,v),0.), fr=.028+.972*pow(1.-nv2,5.), nh=max(dot(n,h),0.);
+    float por=.94+.12*noise(vR*900.);
+    float spec=(ggx(nh,.46)*.80+ggx(nh,.31)*.20)*.25*por;
+    col+=sunC*spec*(.028+.6*pow(1.-max(dot(v,h),0.),5.))*max(nl,0.)*sh*2.1;
+    col+=mix(vec3(.95,.80,.68),vec3(.72,.86,1.),up)*fr*.42*ao;
+  } else {
+    // ---- fabric ----
+    float hh=0., hem=0., stitch=0.; vec3 base=lin(vec3(.070,.385,.500)), trim=lin(vec3(.955,.950,.925));
+    if(uK==1){
+      float d=cup(vR); vec3 e=cupEdges(vR); float w=max(fwidth(d),1e-5);
+      alpha=clamp(.5-d/w,0.,1.); if(alpha<=.003) discard;
+      vec2 p=vec2(abs(vR.x),vR.y);
+      float hw=.0036;
+      hem=1.-smoothstep(hw-.0003,hw+.0003,-d);
+      float q=clamp(-d/hw,0.,1.); hh+=.0011*sqrt(max(1.-pow(2.*q-1.,2.),0.))*step(-d,hw);
+      // gathers where the bottom casing is threaded on the cord
+      float up=max(-e.z-hw,0.);
+      float ga=sin(p.x*760.+2.2*sin(p.x*171.)+1.3*sin(p.y*70.))*.5+.5;
+      hh+=(1.-hem)*.00050*ga*exp(-up/.010);
+      // tension lines fanning from the apex
+      vec2 a=p-APEX; float an=atan(a.x+.004,-a.y);
+      hh+=(1.-hem)*.00034*(sin(an*34.+1.)*.5+.5)*exp(-length(a)/.030);
+      // topstitch
+      float sl=abs(-d-.0062); float run=(abs(e.z-d)<.002)?p.x:p.y;
+      stitch=(1.-smoothstep(.00022,.00050,sl))*smoothstep(.25,.4,abs(fract(run/.0030)-.5)*2.);
+      hh-=.00012*exp(-sl*sl/.0000006)*(1.-hem);
+    } else hem=1.;
+    vec3 bn=bump(n,hh);
+    float sh=shadow(n), nl=dot(bn,uSun), nv2=max(dot(bn,v),0.), nh=max(dot(bn,h),0.);
+    float weave=(uK==1)?(.965+.07*sin(vR.x*4200.)*sin(vR.y*4200.)):(.93+.10*sin((vR.x+vR.y+vR.z)*2600.));
+    vec3 alb=mix(base,trim,hem); alb=mix(alb,mix(base,trim,.55),stitch)*weave;
+    float ao=(uK==1)?mix(1.,vO,.85):vO;
+    float up=bn.y*.5+.5; vec3 amb=mix(sandC,skyC,smoothstep(.1,.9,up))+vec3(.20,.20,.21);
+    amb+=vec3(.62,.74,.92)*.32*max(dot(bn,normalize(vec3(.75,.12,.55))),0.);
+    float dif=clamp((nl+.10)/1.10,0.,1.);
+    col=alb*(sunC*dif*sh*mix(1.,ao,.3)+amb*ao);
+    col+=sunC*ggx(nh,.50)*.25*.045*max(nl,0.)*sh*2.;
+    col+=mix(alb,vec3(.75,.88,1.),.5)*pow(1.-nv2,3.5)*.30*ao;     // lycra sheen
+  }
+  // filmic shoulder that keeps mid-tones clean
+  col*=.80; col=mix(col,1.-exp(-col*1.25),smoothstep(.25,1.,max(col.r,max(col.g,col.b))));
+  o=vec4(pow(clamp(col,0.,1.),vec3(1./2.2)),alpha);
+}`;
+
+/* ------------------------------------------------------------------ *
+ *  5. Renderer                                                        *
+ * ------------------------------------------------------------------ */
+const cv = document.getElementById('c');
+const gl = cv.getContext('webgl2', {antialias: true, alpha: false, powerPreference: 'high-performance'});
+const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; };
+const norm = a => { const l = hypot(...a); return a.map(x => x / l); };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function lookAt(e, t) {
+  const z = norm([e[0] - t[0], e[1] - t[1], e[2] - t[2]]), x = norm(cross([0, 1, 0], z)), y = cross(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]);
+}
+const persp = (f, a, n, r) => new Float32Array([f / a, 0, 0, 0, 0, f, 0, 0, 0, 0, (r + n) / (n - r), -1, 0, 0, 2 * r * n / (n - r), 0]);
+const ortho = (s, n, r) => new Float32Array([1 / s, 0, 0, 0, 0, 1 / s, 0, 0, 0, 0, 2 / (n - r), 0, 0, 0, (r + n) / (n - r), 1]);
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h);
+    if (!gl.getShaderParameter(h, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(h));
+    gl.attachShader(p, h);
+  }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+  return {p, u};
+}
+function upload(m) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  [[m.P, 3], [m.N, 3], [m.A, 1]].forEach(([d, s], i) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, s, gl.FLOAT, false, 0, 0);
+  });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.I, gl.STATIC_DRAW);
+  gl.bindVertexArray(null); return {vao, n: m.I.length};
+}
+
+if (gl) {
+  const main = program(VS, FS), depth = program(VS, FS_DEPTH);
+  const bodyMesh = buildBody();
+  const meshes = [[0, upload(bodyMesh)], [2, upload(buildCords())], [1, upload(buildCups(bodyMesh))]];
+
+  const SM = 2048, tex = gl.createTexture(), fbo = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, tex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SM, SM);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  const sampler = (cmp) => { const s = gl.createSampler(), f = cmp ? gl.LINEAR : gl.NEAREST;
+    gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, f); gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, f);
+    gl.samplerParameteri(s, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.samplerParameteri(s, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (cmp) { gl.samplerParameteri(s, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE); gl.samplerParameteri(s, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL); } return s; };
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.bindSampler(0, sampler(true));
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex); gl.bindSampler(1, sampler(false));
+
+  const sun = norm([-0.52, 0.66, 0.62]), LC = [0, 0.24, 0];
+  const L = mul(ortho(0.50, 0.3, 2.3), lookAt([LC[0] + sun[0] * 1.3, LC[1] + sun[1] * 1.3, LC[2] + sun[2] * 1.3], LC));
+  const setup = (q, M, VP, t) => {
+    gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.uM, false, M); gl.uniformMatrix4fv(q.u.uVP, false, VP);
+    if (q.u.uL) gl.uniformMatrix4fv(q.u.uL, false, L); gl.uniform1f(q.u.uT, t);
+  };
+  const draw = q => { for (const [k, m] of meshes) { gl.uniform1i(q.u.uK, k); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0); } };
+  gl.enable(gl.DEPTH_TEST);
+
+  // Render above native resolution for clean edges; back off if the GPU is slow.
+  let quality = 2, slow = 0, last = 0;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function frame(ms) {
+    requestAnimationFrame(frame);
+    if (last && ms - last > 30 && ms - last < 400) { if (++slow > 30 && quality > 1) { quality = max(1, quality - 0.5); slow = 0; } } else slow = max(0, slow - 0.5);
+    last = ms;
+    const s = max(quality, min(devicePixelRatio || 1, quality)), w = max(1, Math.round(cv.clientWidth * s)), h = max(1, Math.round(cv.clientHeight * s));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const t = reduced ? 0 : ms / 1000;
+    const a = 0.33 + 0.045 * sin(t * 0.33), ca = cos(a), sa = sin(a);
+    const M = new Float32Array([ca, 0, -sa, 0, 0, 1, 0, 0, sa, 0, ca, 0, 0, 0, 0, 1]);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, SM, SM); gl.clear(gl.DEPTH_BUFFER_BIT);
+    setup(depth, M, L, t); draw(depth);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+    gl.clearColor(232 / 255, 241 / 255, 248 / 255, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const eye = [0.02 + 0.018 * sin(t * 0.27), 0.235 + 0.006 * sin(t * 0.37), 1.75], tgt = [0.004, 0.2105, 0];
+    const VP = mul(persp(1.75 / 0.265, w / h, 0.5, 4), lookAt(eye, tgt));
+    setup(main, M, VP, t); gl.uniform3fv(main.u.uEye, eye); gl.uniform3fv(main.u.uSun, sun);
+    gl.uniform1i(main.u.uSh, 0); gl.uniform1i(main.u.uShD, 1);
+    gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE); draw(main); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

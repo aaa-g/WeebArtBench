@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Beach Torso</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#E8F1F8}
+canvas{display:block;width:100vw;height:100vh;background:#E8F1F8}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+(function(){
+
+/* ================= math ================= */
+const sm=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*(3-2*t);};
+const smin=(a,b,k)=>{const h=Math.max(k-Math.abs(a-b),0)/k;return Math.min(a,b)-h*h*k*0.25;};
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];};
+
+/* ================= body: implicit surface (1 unit = 10 cm) ================= */
+/* torso cross sections: y, half width, half depth, z centre, superellipse power */
+const SEC=[
+ [-1.60,1.46,0.90,-0.08,2.3],
+ [-0.60,1.37,0.82,-0.04,2.3],
+ [ 0.20,1.17,0.71, 0.00,2.25],
+ [ 0.95,1.03,0.66, 0.00,2.2],
+ [ 1.60,1.10,0.70,-0.01,2.25],
+ [ 2.20,1.21,0.76,-0.04,2.35],
+ [ 2.90,1.31,0.78,-0.10,2.4],
+ [ 3.45,1.36,0.71,-0.17,2.4],
+ [ 3.80,1.22,0.58,-0.22,2.3],
+ [ 4.20,0.80,0.45,-0.24,2.2]
+];
+const sec=[0,0,0,0];
+function section(y){
+  let i=0; const n=SEC.length;
+  if(y<=SEC[0][0]) y=SEC[0][0];
+  if(y>=SEC[n-1][0]) y=SEC[n-1][0];
+  while(i<n-2&&y>SEC[i+1][0]) i++;
+  const p1=SEC[i],p2=SEC[i+1],p0=SEC[Math.max(0,i-1)],p3=SEC[Math.min(n-1,i+2)];
+  const h=p2[0]-p1[0],t=(y-p1[0])/h,t2=t*t,t3=t2*t;
+  for(let k=1;k<5;k++){
+    const m1=(p2[k]-p0[k])/(p2[0]-p0[0])*h, m2=(p3[k]-p1[k])/(p3[0]-p1[0])*h;
+    sec[k-1]=(2*t3-3*t2+1)*p1[k]+(t3-2*t2+t)*m1+(-2*t3+3*t2)*p2[k]+(t3-t2)*m2;
+  }
+}
+/* tabulated once, the field is sampled millions of times */
+const LUT=new Float64Array(3401*4);
+for(let i=0;i<=3400;i++){section(-1.7+i*0.002);LUT.set(sec,i*4);}
+function torso(x,y,z){
+  let i=Math.round((y+1.7)*500); i=i<0?0:i>3400?3400:i;
+  const a=LUT[i*4],b=LUT[i*4+1],c=LUT[i*4+2],p=LUT[i*4+3];
+  const qx=Math.abs(x)/a, qz=Math.abs(z-c)/b;
+  const n=Math.pow(Math.pow(qx,p)+Math.pow(qz,p),1/p);
+  let d=(n-1)*Math.min(a,b)*1.05;
+  const top=y-4.02;
+  if(top>-0.4) d=-smin(-d,-top,0.4);
+  return d;
+}
+function cone(x,y,z,ax,ay,az,bx,by,bz,r1,r2){
+  const dx=bx-ax,dy=by-ay,dz=bz-az,px=x-ax,py=y-ay,pz=z-az;
+  let t=(px*dx+py*dy+pz*dz)/(dx*dx+dy*dy+dz*dz); t=t<0?0:t>1?1:t;
+  const ex=px-dx*t,ey=py-dy*t,ez=pz-dz*t;
+  return Math.sqrt(ex*ex+ey*ey+ez*ez)-(r1+(r2-r1)*t);
+}
+function ellip(x,y,z,rx,ry,rz){
+  const a=x/rx,b=y/ry,c=z/rz,e=a/rx,f=b/ry,g=c/rz;
+  const k0=Math.sqrt(a*a+b*b+c*c), k1=Math.sqrt(e*e+f*f+g*g);
+  return k1>1e-6? k0*(k0-1)/k1 : -Math.min(rx,ry,rz);
+}
+/* distance to a 2d polyline, used for anatomical surface relief */
+function seg2(x,y,pts){
+  let m=1e9;
+  for(let i=0;i<pts.length-1;i++){
+    const ax=pts[i][0],ay=pts[i][1],dx=pts[i+1][0]-ax,dy=pts[i+1][1]-ay;
+    let t=((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy); t=t<0?0:t>1?1:t;
+    const ex=x-ax-dx*t,ey=y-ay-dy*t,d=ex*ex+ey*ey; if(d<m)m=d;
+  }
+  return m;
+}
+const CLAV=[[0.13,3.83],[0.48,3.86],[0.90,3.95],[1.38,3.92]];
+const CLAVUP=[[0.34,4.04],[0.70,4.09],[1.05,4.14]];
+const SCM=[[0.10,3.92],[0.27,4.40],[0.46,5.10]];
+const RIB=[[0.12,2.02],[0.55,1.74],[0.92,1.40]];
+const HIP=[[0.95,0.15],[0.55,-0.55]];
+function relief(x,y,z){
+  const ax=Math.abs(x); let r=0;
+  if(z<-0.05) { /* spine */ return ax<0.3? 0.03*Math.exp(-ax*ax/0.012):0; }
+  const w=sm(-0.05,0.3,z);
+  if(y>3.4){
+    const fade=1-sm(1.15,1.45,ax);
+    r-=0.040*Math.exp(-seg2(ax,y,CLAV)/0.0042)*fade;
+    r+=0.030*Math.exp(-seg2(ax,y,CLAVUP)/0.016);
+    r+=0.010*Math.exp(-seg2(ax,y+0.16,CLAV)/0.012)*fade;
+    r+=0.050*Math.exp(-(x*x/0.012+(y-3.93)*(y-3.93)/0.010));
+    r-=0.026*Math.exp(-seg2(ax,y,SCM)/0.0075)*sm(3.9,4.2,y);
+    r+=0.012*Math.exp(-(x*x/0.020))*sm(4.2,4.5,y)*(1-sm(4.8,5.0,y));
+  }
+  if(y<2.4){
+    const v=sm(0.38,0.75,y)*(1-sm(1.55,2.05,y));
+    r+=0.028*Math.exp(-x*x/0.0065)*v;
+    r+=0.023*Math.exp(-(ax-0.50)*(ax-0.50)/0.016)*sm(0.0,0.5,y)*(1-sm(1.5,2.0,y));
+    r-=0.009*Math.exp(-(ax-0.24)*(ax-0.24)/0.022)*v;
+    r-=0.012*Math.exp(-seg2(ax,y,RIB)/0.014);
+    r+=0.008*Math.exp(-seg2(ax,y+0.2,RIB)/0.02);
+    /* navel */
+    const ny=y-0.30;
+    r+=0.125*Math.exp(-Math.pow(x*x/0.0036+ny*ny/0.0095,1.3));
+    r+=0.018*Math.exp(-(x*x/0.030+ny*ny/0.045));
+    r-=0.016*Math.exp(-(x*x/0.006+(ny-0.14)*(ny-0.14)/0.0022));
+    /* soft lower belly and hip line */
+    r-=0.016*Math.exp(-(x*x/0.20+(y+0.15)*(y+0.15)/0.10));
+    if(y<0.6) r+=0.018*Math.exp(-seg2(ax,y,HIP)/0.012);
+  }
+  return r*w;
+}
+function arm(x,y,z){ /* x is |x| */
+  let d=cone(x,y,z, 1.46,3.62,-0.20, 1.72,2.55,-0.20, 0.36,0.305);
+  d=smin(d,cone(x,y,z, 1.72,2.55,-0.20, 1.93,1.05,-0.22, 0.305,0.235),0.12);
+  d=smin(d,cone(x,y,z, 1.93,1.05,-0.22, 2.10,0.25,-0.10, 0.235,0.265),0.10);
+  d=smin(d,cone(x,y,z, 2.10,0.25,-0.10, 2.34,-1.60,0.18, 0.265,0.15),0.12);
+  return d;
+}
+function body(x,y,z){
+  const ax=Math.abs(x);
+  let d=torso(x,y,z);
+  if(y>2.6){
+    /* trapezius and shoulder girdle */
+    d=smin(d,cone(ax,y,z, 0.22,4.55,-0.30, 0.72,4.02,-0.30, 0.26,0.20),0.34);
+    d=smin(d,cone(ax,y,z, 0.55,3.98,-0.28, 1.50,3.66,-0.22, 0.26,0.27),0.30);
+    /* neck */
+    d=smin(d,cone(x,y,z, 0,3.65,-0.24, 0,5.40,-0.02, 0.50,0.455),0.20);
+    /* jaw and chin, just reaching the top of frame */
+    if(y>4.5){
+      let h=ellip(x,y-5.43,z-0.20,0.62,0.50,0.62);
+      h=smin(h,cone(ax,y,z, 0.0,5.13,0.65, 0.50,5.43,0.18, 0.13,0.14),0.24);
+      d=smin(d,h,0.07);
+    }
+    /* pectoral mass leading into the armpit */
+    d=smin(d,cone(ax,y,z, 0.45,3.18,0.24, 1.38,3.30,-0.10, 0.27,0.21),0.34);
+  }
+  if(y>1.5&&y<3.9&&z>-0.2){
+    /* chest: teardrop volumes, soft upper slope and a tighter lower fold */
+    const bx=ax-0.60,by=y-2.66,bz=z-0.50;
+    const c=0.985,s=0.174;
+    const rx=bx*c-bz*s, rz=bx*s+bz*c;
+    let b=ellip(rx,by,rz,0.56,0.55,0.52);
+    b=smin(b,cone(ax,y,z, 0.60,2.70,0.56, 0.80,3.22,0.22, 0.31,0.14),0.26);
+    const k=0.085+0.24*sm(2.35,3.0,y);
+    d=smin(d,b,k);
+  }
+  if(ax>0.9){
+    let a=arm(ax,y,z);
+    /* deltoid */
+    if(y>2.2) a=smin(a,ellip((ax-1.57)*0.94+(y-3.38)*0.34,(y-3.38)*0.94-(ax-1.57)*0.34,z+0.19,0.38,0.62,0.43),0.20);
+    d=smin(d,a,0.055+0.20*sm(3.0,3.6,y));
+  }
+  return d+relief(x,y,z);
+}
+function grad(p,e){
+  const x=p[0],y=p[1],z=p[2];
+  /* four tetrahedral samples */
+  const a=body(x+e,y-e,z-e), b=body(x-e,y-e,z+e), c=body(x-e,y+e,z-e), d=body(x+e,y+e,z+e);
+  return norm([a-b-c+d, -a-b+c+d, -a+b-c+d]);
+}
+
+/* ================= surface nets mesher ================= */
+function polygonise(){
+  const CELL=0.039, X0=-2.7,Y0=-1.15,Z0=-1.35;
+  const nx=Math.ceil(5.4/CELL)+1, ny=Math.ceil(6.85/CELL)+1, nz=Math.ceil(2.95/CELL)+1;
+  const val=new Float32Array(nx*ny*nz).fill(NaN);
+  const id=(i,j,k)=>i+nx*(j+ny*k);
+  const B=6, rad=B*CELL*0.87;
+  const act=[];
+  for(let bk=0;bk<nz-1;bk+=B)for(let bj=0;bj<ny-1;bj+=B)for(let bi=0;bi<nx-1;bi+=B){
+    const d=body(X0+(bi+B/2)*CELL,Y0+(bj+B/2)*CELL,Z0+(bk+B/2)*CELL);
+    if(Math.abs(d)>rad*1.6+0.03) continue;
+    const ie=Math.min(bi+B,nx-1),je=Math.min(bj+B,ny-1),ke=Math.min(bk+B,nz-1);
+    for(let k=bk;k<=ke;k++)for(let j=bj;j<=je;j++)for(let i=bi;i<=ie;i++){
+      const o=id(i,j,k); if(val[o]!==val[o]) val[o]=body(X0+i*CELL,Y0+j*CELL,Z0+k*CELL);
+    }
+    for(let k=bk;k<ke;k++)for(let j=bj;j<je;j++)for(let i=bi;i<ie;i++) act.push(i,j,k);
+  }
+  const vid=new Int32Array(nx*ny*nz).fill(-1);
+  const P=[];
+  const C=[[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,0,1],[1,0,1],[0,1,1],[1,1,1]];
+  const E=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+  const v=new Array(8);
+  for(let a=0;a<act.length;a+=3){
+    const i=act[a],j=act[a+1],k=act[a+2];
+    let m=0; for(let c=0;c<8;c++){v[c]=val[id(i+C[c][0],j+C[c][1],k+C[c][2])]; if(v[c]<0)m|=1<<c;}
+    if(m===0||m===255) continue;
+    let sx=0,sy=0,sz=0,n=0;
+    for(const [p,q] of E){
+      if((v[p]<0)!==(v[q]<0)){
+        const t=v[p]/(v[p]-v[q]);
+        sx+=C[p][0]+(C[q][0]-C[p][0])*t; sy+=C[p][1]+(C[q][1]-C[p][1])*t; sz+=C[p][2]+(C[q][2]-C[p][2])*t; n++;
+      }
+    }
+    vid[id(i,j,k)]=P.length;
+    P.push([X0+(i+sx/n)*CELL,Y0+(j+sy/n)*CELL,Z0+(k+sz/n)*CELL]);
+  }
+  const T=[];
+  const quad=(a,b,c,d)=>{ if(a<0||b<0||c<0||d<0)return; T.push(a,b,c, a,c,d); };
+  for(let a=0;a<act.length;a+=3){
+    const i=act[a],j=act[a+1],k=act[a+2];
+    const s=val[id(i,j,k)]<0;
+    if(j>0&&k>0&&(val[id(i+1,j,k)]<0)!==s) quad(vid[id(i,j-1,k-1)],vid[id(i,j,k-1)],vid[id(i,j,k)],vid[id(i,j-1,k)]);
+    if(i>0&&k>0&&(val[id(i,j+1,k)]<0)!==s) quad(vid[id(i-1,j,k-1)],vid[id(i,j,k-1)],vid[id(i,j,k)],vid[id(i-1,j,k)]);
+    if(i>0&&j>0&&(val[id(i,j,k+1)]<0)!==s) quad(vid[id(i-1,j-1,k)],vid[id(i,j-1,k)],vid[id(i,j,k)],vid[id(i-1,j,k)]);
+  }
+  /* snap to the true surface */
+  const N=new Array(P.length);
+  for(let q=0;q<P.length;q++){
+    let p=P[q];
+    let n=grad(p,0.012);
+    const d=body(p[0],p[1],p[2]);
+    p=sub(p,mul(n,Math.max(-CELL,Math.min(CELL,d))));
+    P[q]=p; N[q]=grad(p,0.016);
+  }
+  return {P,N,T};
+}
+
+/* per vertex ambient occlusion from the distance field */
+const AOD=[[0,0,1]];
+for(let i=0;i<4;i++){const a=i*1.5708+0.5;AOD.push(norm([Math.cos(a),Math.sin(a),0.9]));}
+function occlusion(p,n){
+  const t=norm(cross(Math.abs(n[1])<0.9?[0,1,0]:[1,0,0],n)), b=cross(n,t);
+  let occ=0;
+  for(const d of AOD){
+    const dir=[t[0]*d[0]+b[0]*d[1]+n[0]*d[2], t[1]*d[0]+b[1]*d[1]+n[1]*d[2], t[2]*d[0]+b[2]*d[1]+n[2]*d[2]];
+    for(const h of [0.11,0.42]){
+      const s=body(p[0]+dir[0]*h,p[1]+dir[1]*h,p[2]+dir[2]*h);
+      occ+=Math.max(0,Math.min(1,1-s/(h*d[2]*0.95)));
+    }
+  }
+  return Math.max(0,1-occ/(AOD.length*2)*1.35);
+}
+
+/* ================= mesh containers ================= */
+function Mesh(){this.v=[];this.i=[];this.n=0;}
+/* vertex: pos3 normal3 ao, material, uv(2) */
+Mesh.prototype.vert=function(p,n,ao,mat,u,w){this.v.push(p[0],p[1],p[2],n[0],n[1],n[2],ao,mat,u,w);return this.n++;};
+const M_SKIN=0,M_CLOTH=1,M_STRAP=2,M_GOLD=3,M_HAIR=4;
+
+const scene=new Mesh();
+const S=polygonise();
+const AO=S.P.map((p,i)=>p[2]<-0.65?1:occlusion(p,S.N[i])); /* the far back is never seen */
+S.P.forEach((p,i)=>scene.vert(p,S.N[i],AO[i],M_SKIN,0,0));
+for(const t of S.T) scene.i.push(t);
+
+/* ================= bikini cups ================= */
+/* positive inside; coordinates are (|x|, y) in front projection */
+const APEX=[0.635,3.19], INB=[0.075,2.34], OUTB=[1.20,2.34], LOW=2.245;
+function edge(px,py,a,b,bulge){ /* signed distance, positive to the left of a->b */
+  const dx=b[0]-a[0],dy=b[1]-a[1],l=Math.hypot(dx,dy);
+  const t=Math.max(0,Math.min(1,((px-a[0])*dx+(py-a[1])*dy)/(l*l)));
+  return ((dx*(py-a[1])-dy*(px-a[0]))/l)+bulge*4*t*(1-t);
+}
+function cupF(x,y){
+  const ax=Math.abs(x);
+  const inner=edge(ax,y,APEX,INB,0.035);      /* apex -> inner corner */
+  const outer=edge(ax,y,OUTB,APEX,0.050);     /* outer corner -> apex */
+  const bottom=y-(LOW+0.10*Math.pow((ax-0.62)/0.58,2));
+  return Math.min(inner,outer,bottom);
+}
+const GAP=0.024;
+const boundary=[];
+(function(){
+  const F=S.P.map((p,i)=>{
+    if(p[1]<2.0||p[1]>3.5||p[2]<0.0||Math.abs(p[0])>1.45||S.N[i][2]<-0.35) return -1;
+    return cupF(p[0],p[1]);
+  });
+  const lift=(p,n,f)=>{
+    const g=GAP+0.008*sm(0,0.09,f);
+    return add(p,mul(n,g));
+  };
+  const cache=new Map(), edgeCache=new Map();
+  const vtx=i=>{
+    let k=cache.get(i);
+    if(k===undefined){const p=S.P[i];k=scene.vert(lift(p,S.N[i],F[i]),S.N[i],Math.min(1,AO[i]*1.06),M_CLOTH,F[i],p[1]);cache.set(i,k);}
+    return k;
+  };
+  const cut=(i,j)=>{
+    const key=i<j?i*1e6+j:j*1e6+i;
+    let r=edgeCache.get(key);
+    if(!r){
+      const t=F[i]/(F[i]-F[j]);
+      let p=add(S.P[i],mul(sub(S.P[j],S.P[i]),t));
+      const n=norm(add(S.N[i],mul(sub(S.N[j],S.N[i]),t)));
+      const q=lift(p,n,0);
+      r={k:scene.vert(q,n,AO[i]+(AO[j]-AO[i])*t,M_CLOTH,0,p[1]),p:q,n};
+      edgeCache.set(key,r);
+    }
+    return r;
+  };
+  for(let t=0;t<S.T.length;t+=3){
+    const tri=[S.T[t],S.T[t+1],S.T[t+2]];
+    const inside=tri.map(i=>F[i]>0);
+    if(!inside[0]&&!inside[1]&&!inside[2]) continue;
+    const poly=[], cuts=[];
+    for(let e=0;e<3;e++){
+      const i=tri[e],j=tri[(e+1)%3];
+      if(F[i]>0) poly.push(vtx(i));
+      if((F[i]>0)!==(F[j]>0)){const c=cut(i,j);poly.push(c.k);cuts.push(c);}
+    }
+    for(let e=1;e<poly.length-1;e++) scene.i.push(poly[0],poly[e],poly[e+1]);
+    if(cuts.length===2) boundary.push(cuts);
+  }
+})();
+
+/* ================= tubes: piping, straps, knots ================= */
+/* sweep an elliptical cross-section along pts; ups are surface normals */
+function sweep(pts,ups,hw,ht,mat,sides,closedEnds){
+  const rings=[]; let len=0;
+  for(let i=0;i<pts.length;i++){
+    const t=norm(sub(pts[Math.min(i+1,pts.length-1)],pts[Math.max(i-1,0)]));
+    let u=ups[i]; u=norm(sub(u,mul(t,dot(u,t))));
+    const s=cross(t,u);
+    if(i) len+=Math.hypot(...sub(pts[i],pts[i-1]));
+    const w=typeof hw==="function"?hw(i/(pts.length-1)):hw;
+    const h=typeof ht==="function"?ht(i/(pts.length-1)):ht;
+    const ring=[];
+    for(let k=0;k<sides;k++){
+      const a=k/sides*Math.PI*2,c=Math.cos(a),sn=Math.sin(a);
+      const p=add(pts[i],add(mul(s,c*w),mul(u,sn*h)));
+      const n=norm(add(mul(s,c*h),mul(u,sn*w)));
+      ring.push(scene.vert(p,n,0.93,mat,len,c));
+    }
+    rings.push(ring);
+  }
+  for(let i=0;i<rings.length-1;i++)for(let k=0;k<sides;k++){
+    const a=rings[i][k],b=rings[i][(k+1)%sides],c=rings[i+1][(k+1)%sides],d=rings[i+1][k];
+    scene.i.push(a,b,c,a,c,d);
+  }
+  if(closedEnds){
+    for(const [ring,i] of [[rings[0],0],[rings[rings.length-1],pts.length-1]]){
+      const n=norm(sub(pts[i],pts[i?i-1:1]));
+      const c=scene.vert(pts[i],n,0.9,mat,0,0);
+      for(let k=0;k<sides;k++) scene.i.push(c,ring[k],ring[(k+1)%sides]);
+    }
+  }
+}
+for(const [a,b] of boundary) sweep([a.p,b.p],[a.n,b.n],0.0135,0.0125,M_STRAP,7,true);
+
+function frontZ(x,y){
+  let z=2.2;
+  for(let i=0;i<90;i++){const d=body(x,y,z); if(d<0.0008) break; z-=d*0.75; if(z<-1.2) break;}
+  return z;
+}
+function catmull(c,steps){
+  const out=[];
+  for(let i=0;i<c.length-1;i++){
+    const p0=c[Math.max(0,i-1)],p1=c[i],p2=c[i+1],p3=c[Math.min(c.length-1,i+2)];
+    for(let s=0;s<steps;s++){
+      const t=s/steps,t2=t*t,t3=t2*t;
+      out.push(p1.map((_,k)=>0.5*(2*p1[k]+(p2[k]-p0[k])*t+(2*p0[k]-5*p1[k]+4*p2[k]-p3[k])*t2+(3*p1[k]-p0[k]-3*p2[k]+p3[k])*t3)));
+    }
+  }
+  out.push(c[c.length-1]);
+  return out;
+}
+/* project a guide point onto the body along a ray from an inner axis point */
+function wrap(origin,dir,lift){
+  let t=3.0, p;
+  for(let i=0;i<120;i++){
+    p=add(origin,mul(dir,t));
+    const d=body(p[0],p[1],p[2])-lift;
+    if(d<0.0008) break;
+    t-=Math.max(d*0.7,0.001);
+  }
+  return p;
+}
+/* taut fabric: relax the path, but never let it sink into the body */
+function tension(pts,lift,iter){
+  for(let it=0;it<iter;it++){
+    for(let i=1;i<pts.length-1;i++){
+      let p=mul(add(pts[i-1],pts[i+1]),0.5);
+      p=add(mul(p,0.8),mul(pts[i],0.2));
+      for(let k=0;k<3;k++){
+        const d=body(p[0],p[1],p[2])-lift;
+        if(d<0) p=sub(p,mul(grad(p,0.02),d)); else break;
+      }
+      pts[i]=p;
+    }
+  }
+  return pts;
+}
+const upsOf=pts=>pts.map(p=>grad(p,0.03));
+
+/* halter straps: from each cup tip, over the collarbone, round behind the neck */
+for(const s of [-1,1]){
+  const front=[[0.635,3.15],[0.585,3.40],[0.54,3.68],[0.50,3.95],[0.475,4.18]].map(q=>{
+    const x=s*q[0]; return [x,q[1],frontZ(x,q[1])+0.04];
+  });
+  const back=[];
+  for(const [ang,y] of [[62,4.40],[95,4.52],[140,4.58],[180,4.60]]){
+    const a=ang*Math.PI/180;
+    back.push(wrap([0,y,-0.14],[s*Math.sin(a),0,Math.cos(a)],0.032));
+  }
+  let path=catmull(front.concat(back),10);
+  path=tension(path,0.030,60);
+  sweep(path,upsOf(path),u=>0.040-0.006*Math.sin(u*3.14),0.017,M_STRAP,10,true);
+}
+/* under band: across the sternum and around the back */
+(function(){
+  const guide=[];
+  const N=72;
+  for(let i=0;i<=N;i++){
+    const a=-Math.PI+i/N*Math.PI*2;
+    const x=Math.sin(a), z=Math.cos(a);
+    const y=2.305-0.045*Math.exp(-Math.pow((Math.abs(a)-0.62)/0.34,2))+0.06*sm(1.6,3.1,Math.abs(a));
+    section(y);
+    const c=sec[2];
+    let p;
+    if(Math.abs(a)<0.9){
+      const fx=a/0.9*1.02; p=[fx,y,frontZ(fx,y)+0.032];
+    } else {
+      /* cast from a point inside the ribcage so arms are never hit */
+      const o=[0,y,c]; let t=0;
+      const dir=norm([x*1.25,0,z*0.78]);
+      for(let k=0;k<200;k++){const q=add(o,mul(dir,t)); const d=torso(q[0],q[1],q[2]); if(d>0.03) break; t+=0.012;}
+      p=add(o,mul(dir,t));
+    }
+    guide.push(p);
+  }
+  const path=tension(catmull(guide,4),0.027,40);
+  sweep(path,upsOf(path),0.043,0.015,M_STRAP,10,false);
+})();
+
+/* centre ring joining the cups */
+(function(){
+  const cy=2.335, cz=Math.max(frontZ(0,cy),frontZ(0.1,cy)-0.015)+0.075;
+  const pts=[],ups=[];
+  for(let i=0;i<=40;i++){
+    const a=i/40*Math.PI*2;
+    pts.push([Math.cos(a)*0.095,cy+Math.sin(a)*0.095,cz]);
+    ups.push([0,0,1]);
+  }
+  sweep(pts,ups,0.024,0.024,M_GOLD,12,false);
+  /* short fabric loops tying each cup to the ring */
+  for(const s of [-1,1]){
+    let p=[[s*0.075,cy,cz+0.022],[s*0.13,cy,cz+0.012],[s*0.21,cy-0.005,frontZ(s*0.21,cy)+0.04]];
+    p=catmull(p,8);
+    sweep(p,p.map(()=>[0,0,1]),0.050,0.018,M_STRAP,10,true);
+  }
+})();
+
+/* a fine gold chain with a small drop */
+(function(){
+  const guide=[[-0.50,4.36],[-0.40,4.02],[-0.24,3.66],[-0.08,3.46],[0,3.43],[0.08,3.46],[0.24,3.66],[0.40,4.02],[0.50,4.36]];
+  let path=catmull(guide.map(q=>[q[0],q[1],frontZ(q[0],q[1])+0.012]),10);
+  path=tension(path,0.008,8);
+  sweep(path,upsOf(path),u=>0.0075+0.0028*Math.pow(Math.abs(Math.sin(u*230)),2),0.008,M_GOLD,6,true);
+  const z=frontZ(0,3.35)+0.035, pts=[],ups=[];
+  for(let i=0;i<=10;i++){pts.push([0,3.43-i*0.015,z]);ups.push([0,0,1]);}
+  sweep(pts,ups,u=>0.004+0.040*Math.sin(Math.PI*Math.pow(u,1.5)*0.96),u=>0.004+0.022*Math.sin(Math.PI*u),M_GOLD,14,true);
+})();
+
+/* loose locks of hair falling behind the shoulders */
+(function(){
+  let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+  for(const s of [-1,1]){
+    for(let k=0;k<64;k++){
+      const r=rnd(), r2=rnd(), r3=rnd(), r4=rnd();
+      const z=-0.64-0.50*r2;
+      const clump=Math.floor(r*5), cx=(clump+0.5)/5*0.72+(r-0.5)*0.12;
+      const c=[
+        [s*(0.22+0.34*cx),5.80,z+0.34],
+        [s*(0.56+0.56*cx),4.85,z+0.04],
+        [s*(0.82+0.68*cx),3.80,z-0.20],
+        [s*(0.92+0.74*cx+0.10*(r3-0.5)),2.70,z-0.14],
+        [s*(1.00+0.68*cx+0.14*(r4-0.5)),1.65,z-0.10],
+        [s*(0.90+0.66*cx+0.22*(r4-0.5)),0.40+0.8*r3,z-0.02]
+      ];
+      const path=catmull(c,16);
+      path.forEach((p,i)=>{
+        const u=i/(path.length-1), ph=clump*1.9+s+r3*0.7;
+        p[0]+=0.115*Math.sin(u*10.0+ph)*sm(0.1,0.6,u);
+        p[2]+=0.080*Math.cos(u*10.0+ph)*sm(0.1,0.6,u);
+      });
+      const w=0.075+0.065*r4;
+      sweep(path,path.map(()=>norm([s*0.2,0,1])),u=>w*(1-Math.pow(u,3.0))+0.002,u=>w*0.40*(1-u*u)+0.002,M_HAIR,9,true);
+    }
+  }
+})();
+
+/* ================= WebGL ================= */
+const canvas=document.getElementById("c");
+const gl=canvas.getContext("webgl2",{antialias:true,alpha:false,powerPreference:"high-performance"});
+if(!gl) return;
+
+const COMMON=`#version 300 es
+precision highp float;
+`;
+const ANIM=`
+uniform float uTime;
+vec3 animate(vec3 p){
+  float b=sin(uTime*1.45);                       /* breathing */
+  float chest=exp(-pow((p.y-2.9)/1.0,2.0));
+  float front=smoothstep(-0.5,0.5,p.z);
+  p.z+=0.018*b*chest*front;
+  p.x*=1.0+0.006*b*chest;
+  p.y+=0.012*b*smoothstep(1.6,3.8,p.y);
+  float s=sin(uTime*0.55);                       /* weight shift */
+  p.x+=0.022*s*smoothstep(-0.5,3.5,p.y);
+  return p;
+}`;
+function program(vs,fs){
+  const p=gl.createProgram();
+  for(const [t,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+    const s=gl.createShader(t); gl.shaderSource(s,COMMON+src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p,s);
+  }
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const depthProg=program(`
+layout(location=0) in vec3 aPos;
+uniform mat4 uLight;
+${ANIM}
+void main(){ gl_Position=uLight*vec4(animate(aPos),1.0); }`,
+`out vec4 o; void main(){ o=vec4(1.0); }`);
+
+const mainProg=program(`
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec4 aData;
+uniform mat4 uVP,uLight;
+out vec3 vW,vN,vO; out vec4 vD,vL;
+${ANIM}
+void main(){
+  vec3 p=animate(aPos);
+  vW=p; vO=aPos; vN=aNor; vD=aData;
+  vL=uLight*vec4(animate(aPos+normalize(aNor)*0.022),1.0);
+  gl_Position=uVP*vec4(p,1.0);
+}`,
+`
+precision highp sampler2DShadow;
+in vec3 vW,vN,vO; in vec4 vD,vL;
+uniform vec3 uCam,uSun;
+uniform sampler2DShadow uShadow;
+out vec4 frag;
+const float PI=3.14159265;
+float hash(vec3 p){ p=fract(p*0.3183099+vec3(0.1,0.2,0.3)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float noise(vec3 p){
+  vec3 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);
+}
+float shadow(){
+  vec3 s=vL.xyz/vL.w*0.5+0.5;
+  if(s.x<0.0||s.x>1.0||s.y<0.0||s.y>1.0) return 1.0;
+  float sum=0.0;
+  for(int i=0;i<16;i++){
+    float r=sqrt((float(i)+0.5)/16.0), a=float(i)*2.39996;
+    sum+=texture(uShadow,vec3(s.xy+vec2(cos(a),sin(a))*r*0.0075,s.z-0.0016));
+  }
+  return sum/16.0;
+}
+float ggx(float nh,float a){ float a2=a*a; float d=nh*nh*(a2-1.0)+1.0; return a2/(PI*d*d); }
+/* bump from a scalar height using screen derivatives */
+vec3 bump(vec3 n,float h){
+  vec3 dx=dFdx(vW),dy=dFdy(vW);
+  vec3 r1=cross(dy,n),r2=cross(n,dx);
+  float det=dot(dx,r1);
+  vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2);
+  return normalize(abs(det)*n-g);
+}
+void main(){
+  vec3 N=normalize(vN);
+  vec3 V=normalize(uCam-vW);
+  if(dot(N,V)<-0.25) N=-N;
+  vec3 L=uSun;
+  float mat=floor(vD.y+0.5);
+  float ao=clamp(vD.x,0.0,1.0);
+
+  vec3 albedo; float rough=0.45, spec=0.028; vec3 wrapW=vec3(0.0); float height=0.0;
+
+  if(mat<0.5){
+    albedo=vec3(0.815,0.455,0.325);
+    float m=noise(vO*3.1)*0.6+noise(vO*9.0)*0.4;
+    albedo*=mix(vec3(0.975,0.962,0.955),vec3(1.022,1.025,1.02),m);
+    /* healthy colour on shoulders, chest, collarbones and navel */
+    float sh=exp(-dot(vO.xy-vec2(sign(vO.x)*1.62,3.65),vO.xy-vec2(sign(vO.x)*1.62,3.65))*4.0);
+    float ch=exp(-(vO.x*vO.x*1.2+pow(vO.y-3.45,2.0)*5.0));
+    float nv=exp(-(vO.x*vO.x/0.012+pow(vO.y-0.30,2.0)/0.02));
+    albedo=mix(albedo,vec3(0.82,0.34,0.27),sh*0.30+ch*0.12+nv*0.30);
+    albedo*=1.0-0.22*nv*smoothstep(0.0,1.0,1.0-ao);
+    height=noise(vO*48.0)*0.0009+noise(vO*110.0)*0.0003;
+    N=bump(N,height);
+    wrapW=vec3(0.46,0.24,0.16);
+    rough=0.46;
+  } else if(mat<1.5){
+    albedo=vec3(0.640,0.036,0.066);
+    float f=vD.z;                 /* distance from the cup edge */
+    float ax=abs(vO.x);
+    /* stitched hem */
+    float hem=exp(-pow((f-0.050)/0.0065,2.0));
+    float dash=smoothstep(-0.2,0.5,sin((vO.x*1.0+vO.y*1.37)*150.0));
+    height=-hem*0.006*(0.55+0.45*dash)+smoothstep(0.0,0.07,f)*(1.0-smoothstep(0.07,0.10,f))*0.004;
+    /* gathers radiating from the bottom channel */
+    float g=sin((ax-0.62)*34.0+sin(vO.y*5.0)*1.4+noise(vO*6.0)*3.0);
+    height+=g*0.0075*(1.0-smoothstep(2.34,2.66,vO.y))*smoothstep(0.02,0.09,f);
+    /* tension creases toward the halter tip */
+    vec2 q=vec2(ax,vO.y)-vec2(0.635,3.30);
+    height+=sin(atan(q.x,-q.y)*19.0+noise(vO*4.0)*2.0)*0.0045*exp(-dot(q,q)*9.0);
+    /* centre dart */
+    height-=0.004*exp(-pow((ax-0.62-(vO.y-2.3)*0.02)/0.008,2.0))*(1.0-smoothstep(2.55,2.85,vO.y));
+    height+=(sin(vO.x*430.0)*sin(vO.y*430.0))*0.00035+noise(vO*40.0)*0.0009;
+    N=bump(N,height);
+    albedo*=1.0-0.20*hem*dash;
+    wrapW=vec3(0.18);
+    rough=0.47; spec=0.04;
+  } else if(mat<2.5){
+    albedo=vec3(0.560,0.026,0.055);
+    float st=exp(-pow((abs(vD.w)-0.62)/0.07,2.0))*step(0.3,sin(vD.z*170.0));
+    albedo*=1.0-0.14*st;
+    wrapW=vec3(0.2);
+    rough=0.42; spec=0.045;
+  } else if(mat<3.5){
+    albedo=vec3(0.90,0.62,0.26); rough=0.24; spec=0.8;
+  } else {
+    albedo=vec3(0.120,0.045,0.030);
+    albedo*=0.75+0.6*noise(vec3(vO.x*60.0,vO.y*1.6,vO.z*60.0));
+    albedo*=0.55+0.9*noise(vec3(vO.x*13.0,vO.y*0.5,vO.z*13.0));
+    wrapW=vec3(0.3); rough=0.5; spec=0.02;
+  }
+
+  float nl=dot(N,L), nv=max(dot(N,V),0.001);
+  float sh=shadow();
+  vec3 H=normalize(L+V);
+  float nh=max(dot(N,H),0.0), vh=max(dot(V,H),0.0);
+
+  vec3 sunC=vec3(1.00,0.915,0.800)*1.90;
+  vec3 skyC=vec3(0.56,0.70,0.96);
+  vec3 sandC=vec3(0.90,0.66,0.46);
+
+  vec3 diff=clamp((vec3(nl)+wrapW)/(1.0+wrapW),0.0,1.0);
+  /* light bleeding through skin keeps shadow edges warm */
+  vec3 shc= mat<0.5 ? pow(vec3(sh),vec3(0.62,0.98,1.18)) : vec3(sh);
+  shc=mix(vec3(0.07,0.035,0.03),vec3(1.0),shc);
+  vec3 col=albedo*sunC*diff*shc*0.66;
+  if(mat<0.5){
+    float term=exp(-pow(nl/0.28,2.0));
+    col+=albedo*vec3(0.20,0.030,0.008)*term*(0.35+0.65*sh);
+  }
+  /* sky fill and warm sand bounce */
+  float up=N.y*0.5+0.5;
+  vec3 amb=mix(sandC*0.40,skyC*0.66,up)+vec3(0.07);
+  amb+=skyC*0.16*clamp(dot(N,normalize(vec3(0.85,0.15,0.4))),0.0,1.0);
+  vec3 aoc=pow(vec3(ao),vec3(0.75,1.05,1.20));
+  col+=albedo*amb*aoc*0.80;
+
+  float F=spec+(1.0-spec)*pow(1.0-vh,5.0);
+  float D=ggx(nh,rough*rough);
+  col+=sunC*F*D*max(nl,0.0)*sh*0.25*(mat>2.5&&mat<3.5?1.0:0.9);
+  /* second broad lobe: sun-lotion sheen */
+  if(mat<0.5) col+=sunC*0.012*ggx(nh,0.14)*max(nl,0.0)*sh*(0.7+0.6*noise(vO*26.0))*0.5
+                  +sunC*0.022*ggx(nh,0.42)*max(nl,0.0)*sh;
+  /* cool sky rim */
+  float rim=pow(1.0-nv,3.5);
+  col+=skyC*rim*ao*(mat<0.5?0.30:mat>3.5?0.10:0.14);
+  if(mat>0.5&&mat<2.5) col+=albedo*pow(1.0-nv,2.0)*0.55*ao;   /* satin grazing sheen */
+  if(mat>2.5&&mat<3.5){
+    vec3 R=reflect(-V,N);
+    vec3 env=mix(vec3(0.55,0.36,0.22),vec3(0.80,0.90,1.05),smoothstep(-0.35,0.45,R.y));
+    env+=vec3(1.8)*pow(max(dot(R,L),0.0),18.0)+vec3(0.6)*pow(max(dot(R,normalize(vec3(0.7,0.2,0.7))),0.0),12.0);
+    col=albedo*env*(0.55+0.45*ao)+col*0.25;
+  }
+  if(mat>3.5){
+    vec3 T=normalize(vec3(0.0,1.0,0.0)-N*N.y);
+    float th=dot(T,H);
+    col+=vec3(0.55,0.30,0.20)*pow(sqrt(max(0.0,1.0-th*th)),60.0)*0.22*(0.3+0.7*sh);
+    col+=vec3(0.50,0.24,0.15)*exp(-pow((vO.y-3.6+0.25*sin(vO.x*5.0)+(noise(vec3(vO.x*30.0,0.0,0.0))-0.5)*0.3)/0.22,2.0))*0.14;
+  }
+
+  /* gentle highlight roll-off, then display gamma */
+  vec3 k=vec3(0.72);
+  col=mix(col,k+(1.0-k)*(1.0-exp(-(col-k)/(1.0-k))),step(k,col));
+  col=pow(col,vec3(1.0/2.2));
+  col+=(hash(vec3(gl_FragCoord.xy,1.0))-0.5)/255.0;
+  frag=vec4(col,1.0);
+}`);
+
+/* buffers */
+const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+const vb=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vb);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(scene.v),gl.STATIC_DRAW);
+const ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);
+gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(scene.i),gl.STATIC_DRAW);
+[[0,3,0],[1,3,12],[2,4,24]].forEach(([loc,n,off])=>{
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,n,gl.FLOAT,false,40,off);
+});
+const COUNT=scene.i.length;
+
+/* shadow map */
+const SM=1536;
+const stex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,stex);
+gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,SM,SM);
+for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE],[gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+const fbo=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,stex,0);
+gl.drawBuffers([gl.NONE]);
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+
+/* matrices, column major */
+function matmul(a,b){
+  const o=new Float32Array(16);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}
+  return o;
+}
+function lookAt(e,t,up){
+  const z=norm(sub(e,t)),x=norm(cross(up,z)),y=cross(z,x);
+  return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1]);
+}
+const perspective=(hw,hh,n,f)=>new Float32Array([1/hw,0,0,0, 0,1/hh,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]);
+const ortho=(r,n,f)=>new Float32Array([1/r,0,0,0, 0,1/r,0,0, 0,0,-2/(f-n),0, 0,0,-(f+n)/(f-n),1]);
+
+const SUN=norm([-0.56,0.60,0.58]);
+const LIGHT=matmul(ortho(3.9,1,20),lookAt(add([0,2.3,0],mul(SUN,9)),[0,2.3,0],[0,1,0]));
+
+const U=(p,n)=>gl.getUniformLocation(p,n);
+const uD={l:U(depthProg,"uLight"),t:U(depthProg,"uTime")};
+const uM={vp:U(mainProg,"uVP"),l:U(mainProg,"uLight"),t:U(mainProg,"uTime"),c:U(mainProg,"uCam"),s:U(mainProg,"uSun"),sh:U(mainProg,"uShadow")};
+
+function resize(){
+  const ss=Math.min(2,Math.max(1.5,window.devicePixelRatio||1));
+  let w=Math.max(1,Math.round(canvas.clientWidth*ss)), h=Math.max(1,Math.round(canvas.clientHeight*ss));
+  const m=Math.min(1,2800/Math.max(w,h)); w=Math.round(w*m); h=Math.round(h*m);
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+}
+
+gl.enable(gl.DEPTH_TEST);
+const t0=performance.now();
+function frame(now){
+  resize();
+  const t=(now-t0)/1000;
+  gl.bindVertexArray(vao);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.viewport(0,0,SM,SM);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(depthProg);
+  gl.uniformMatrix4fv(uD.l,false,LIGHT);
+  gl.uniform1f(uD.t,t);
+  gl.drawElements(gl.TRIANGLES,COUNT,gl.UNSIGNED_INT,0);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clearColor(232/255,241/255,248/255,1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+
+  /* front three-quarter view at chest height with a slow drift */
+  const yaw=(17+1.8*Math.sin(t*0.31))*Math.PI/180;
+  const dist=17, target=[0,2.46,0.15];
+  const eye=[target[0]+Math.sin(yaw)*dist, target[1]+0.25+0.06*Math.sin(t*0.23), target[2]+Math.cos(yaw)*dist];
+  /* keep navel-to-chin in frame at any aspect ratio */
+  const halfH=2.60, halfW=2.08, aspect=canvas.width/canvas.height;
+  let hh=halfH, hw=halfH*aspect;
+  if(aspect<halfW/halfH){ hw=halfW; hh=halfW/aspect; }
+  const vp=matmul(perspective(hw/dist,hh/dist,8,30),lookAt(eye,target,[0,1,0]));
+
+  gl.useProgram(mainProg);
+  gl.uniformMatrix4fv(uM.vp,false,vp);
+  gl.uniformMatrix4fv(uM.l,false,LIGHT);
+  gl.uniform1f(uM.t,t);
+  gl.uniform3fv(uM.c,eye);
+  gl.uniform3fv(uM.s,SUN);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,stex);
+  gl.uniform1i(uM.sh,0);
+  gl.drawElements(gl.TRIANGLES,COUNT,gl.UNSIGNED_INT,0);
+
+  requestAnimationFrame(frame);
+}
+frame(performance.now());
+})();
+</script>
+</body>
+</html>

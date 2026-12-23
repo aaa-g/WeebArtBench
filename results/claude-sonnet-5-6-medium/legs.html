@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Legs &amp; Stockings</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#F5F5F7}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', {antialias:true, alpha:false});
+
+/* ---------- small math ---------- */
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+const mix=(a,b,t)=>a+(b-a)*t;
+const gauss=(d,s)=>Math.exp(-(d*d)/(s*s));
+const wrapAng=a=>Math.atan2(Math.sin(a),Math.cos(a));
+// monotone-friendly cubic through a table of [y, v1, v2, ...]
+function curve(tab,y,k){
+  const n=tab.length;
+  if(y<=tab[0][0]) return tab[0][k];
+  if(y>=tab[n-1][0]) return tab[n-1][k];
+  let i=0; while(y>tab[i+1][0]) i++;
+  const p0=tab[Math.max(i-1,0)], p1=tab[i], p2=tab[i+1], p3=tab[Math.min(i+2,n-1)];
+  const h=p2[0]-p1[0], t=(y-p1[0])/h;
+  const m1=(p2[k]-p0[k])/((p2[0]-p0[0])||h), m2=(p3[k]-p1[k])/((p3[0]-p1[0])||h);
+  const t2=t*t, t3=t2*t;
+  return (2*t3-3*t2+1)*p1[k]+(t3-2*t2+t)*h*m1+(-2*t3+3*t2)*p2[k]+(t3-t2)*h*m2;
+}
+
+/* ---------- anatomy ---------- */
+// y, lateral, medial, front, back radii
+const RAD=[
+ [0.000,.033,.033,.040,.038],
+ [0.060,.029,.029,.031,.032],
+ [0.115,.0255,.0255,.027,.029],
+ [0.175,.0295,.029,.029,.035],
+ [0.245,.039,.039,.033,.047],
+ [0.315,.047,.047,.037,.057],
+ [0.375,.046,.044,.038,.052],
+ [0.430,.040,.040,.039,.040],
+ [0.480,.042,.043,.043,.038],
+ [0.525,.043,.046,.044,.041],
+ [0.590,.054,.055,.052,.053],
+ [0.665,.067,.065,.064,.066],
+ [0.745,.079,.072,.073,.078],
+ [0.830,.089,.076,.079,.092],
+ [0.900,.090,.076,.076,.092],
+ [0.990,.050,.060,.060,.060]
+];
+// centre line: y, x (outward positive), z
+const WEIGHT_LEG=[[0,.066,-.012],[.11,.069,-.010],[.30,.079,-.012],[.48,.078,-.004],[.66,.086,-.004],[.82,.091,-.006],[.99,.072,-.010]];
+const BENT_LEG  =[[0,.116,.000],[.11,.109,.006],[.30,.084,.038],[.48,.059,.062],[.66,.076,.034],[.82,.088,.002],[.99,.072,-.010]];
+
+const PHI_F=Math.PI/2, PHI_M=Math.PI;
+// [height, sigmaY, angle, sigmaAngle, amplitude]
+const BUMPS=[
+ [.486,.021,PHI_F,.38, .0072],
+ [.470,.026,PHI_F+.82,.32,-.0044],
+ [.470,.024,PHI_F-.82,.32,-.0038],
+ [.433,.018,PHI_F,.28, .0036],
+ [.455,.008,PHI_F,.45,-.0014],
+ [.522,.012,PHI_F,.30,-.0015],
+ [.548,.034,PHI_F+.72,.48, .0058],
+ [.620,.075,PHI_F-.80,.55, .0030],
+ [.300,.100,PHI_F+.16,.22, .0022],
+ [.290,.100,PHI_F-.55,.30,-.0014],
+ [.300,.052,PHI_M+.55,.60, .0075],
+ [.340,.052,-.55,.60, .0048],
+ [.108,.017,PHI_M,.45, .0046],
+ [.090,.017,0,.45, .0046],
+ [.140,.055,-PHI_F,.30, .0030]
+];
+const stockTop=phi=>0.682+0.005*Math.cos(phi)-0.002*Math.sin(phi);
+
+function legCenter(leg,y){
+  const t=leg.path;
+  return [leg.s*curve(t,y,1), y, curve(t,y,2)];
+}
+function legPoint(leg,y,phi){
+  const c=Math.cos(phi), sn=Math.sin(phi);
+  const w=(c+1)/2, v=(sn+1)/2;
+  const rx=mix(curve(RAD,y,2),curve(RAD,y,1),w);
+  const rz=mix(curve(RAD,y,4),curve(RAD,y,3),v);
+  let d=0;
+  for(const b of BUMPS){
+    const dy=(y-b[0])/b[1]; if(Math.abs(dy)>3) continue;
+    const da=wrapAng(phi-b[2])/b[3];
+    d+=b[4]*Math.exp(-dy*dy-da*da);
+  }
+  // stocking welt: soft compression with a tiny roll of skin above it
+  const top=stockTop(phi);
+  d-=0.0040*gauss(y-(top-0.017),0.018);
+  d+=0.0017*gauss(y-(top+0.013),0.013);
+  let x=c*rx+c*d, z=sn*rz+sn*d;
+  // slight turnout of each leg
+  const yaw=leg.turn, cy=Math.cos(yaw), sy=Math.sin(yaw);
+  const xr=x*cy+z*sy, zr=-x*sy+z*cy;
+  const ct=legCenter(leg,y);
+  return [ct[0]+leg.s*xr, y, ct[2]+zr];
+}
+const legs=[
+  {s:-1,path:BENT_LEG,turn:.14},
+  {s: 1,path:WEIGHT_LEG,turn:.08}
+];
+
+/* ---------- mesh building ---------- */
+// vertex: pos(3) normal(3) a(4) = (u, v, ao, extra)
+function Mesh(){this.v=[];this.i=[];}
+function grid(mesh,nu,nv,posFn,attrFn,outFn,closed){
+  const P=[], base=mesh.v.length/10;
+  for(let j=0;j<=nv;j++){const row=[];for(let i=0;i<=nu;i++)row.push(posFn(i/nu,j/nv));P.push(row);}
+  for(let j=0;j<=nv;j++)for(let i=0;i<=nu;i++){
+    let i0=i-1,i1=i+1;
+    if(closed){ if(i0<0)i0=nu-1; if(i1>nu)i1=1; } else { i0=Math.max(i0,0); i1=Math.min(i1,nu); }
+    const a=P[j][i1],b=P[j][i0],c=P[Math.min(j+1,nv)][i],d=P[Math.max(j-1,0)][i];
+    const e=[a[0]-b[0],a[1]-b[1],a[2]-b[2]], f=[c[0]-d[0],c[1]-d[1],c[2]-d[2]];
+    let n=[e[1]*f[2]-e[2]*f[1], e[2]*f[0]-e[0]*f[2], e[0]*f[1]-e[1]*f[0]];
+    const p=P[j][i], o=outFn(p,i/nu,j/nv);
+    if(n[0]*o[0]+n[1]*o[1]+n[2]*o[2]<0) n=[-n[0],-n[1],-n[2]];
+    const l=Math.hypot(n[0],n[1],n[2])||1;
+    const at=attrFn(p,i/nu,j/nv);
+    mesh.v.push(p[0],p[1],p[2],n[0]/l,n[1]/l,n[2]/l,at[0],at[1],at[2],at[3]);
+  }
+  for(let j=0;j<nv;j++)for(let i=0;i<nu;i++){
+    const a=base+j*(nu+1)+i,b=a+1,c=a+nu+1,d=c+1;
+    mesh.i.push(a,b,c,b,d,c);
+  }
+}
+
+/* legs */
+const legMesh=new Mesh();
+legs.forEach((leg,li)=>{
+  const other=legs[1-li], Y0=-0.02, Y1=0.985;
+  grid(legMesh,180,520,
+    (u,v)=>legPoint(leg,mix(Y0,Y1,v),u*Math.PI*2),
+    (p,u,v)=>{
+      // proximity occlusion from the other leg
+      const c=legCenter(other,p[1]);
+      const r=(curve(RAD,p[1],2)+curve(RAD,p[1],3))/2;
+      const gap=Math.hypot(p[0]-c[0],p[2]-c[2])-r;
+      const ao=1-0.42*(1-smooth(-0.004,0.045,gap));
+      return [u*Math.PI*2, p[1], ao, li];
+    },
+    (p)=>{const c=legCenter(leg,p[1]);return [p[0]-c[0],0,p[2]-c[2]];},
+    true);
+});
+
+/* skirt */
+const PLEATS=22;
+const PROFILE=[ // v, halfwidth, halfdepth, centreZ
+ [0.00,.122,.092,-.004],
+ [0.14,.141,.104,-.006],
+ [0.34,.174,.122,-.006],
+ [0.62,.198,.138,.000],
+ [1.00,.226,.161,.006]
+];
+const WAIST_Y=1.006;
+const hipTilt=x=>0.035*x;  // weight-side hip sits higher
+function pleatShape(t){ // knife pleat: slow rise, quick tuck
+  const u=t-Math.floor(t), k=0.84;
+  const a=u<k ? u/k : 1-(u-k)/(1-k);
+  return a*a*(3-2*a)*0.35+a*0.65;
+}
+function hemY(phi){
+  const t=phi*PLEATS/(Math.PI*2);
+  return 0.752+0.004*pleatShape(t)+0.004*Math.sin(phi*3+0.7)+0.002*Math.sin(phi*7);
+}
+function skirtPoint(u,v,inset){
+  const phi=u*Math.PI*2;
+  const t=phi*PLEATS/(Math.PI*2)+0.12*Math.sin(phi*2+1)*v;
+  const amp=0.0012+0.019*Math.pow(v,1.35)*(1+0.18*Math.sin(phi*5+2));
+  const d=(pleatShape(t)-0.55)*amp-inset;
+  const rx=curve(PROFILE,v,1), rz=curve(PROFILE,v,2), cz=curve(PROFILE,v,3);
+  const c=Math.cos(phi), s=Math.sin(phi);
+  // gentle superellipse so the hips read broader than a cone
+  const e=0.92;
+  const x=Math.sign(c)*Math.pow(Math.abs(c),e)*(rx+d);
+  const z=cz+Math.sign(s)*Math.pow(Math.abs(s),e)*(rz+d);
+  const y=mix(WAIST_Y,hemY(phi),v)+hipTilt(x);
+  return [x,y,z];
+}
+const radial=p=>[p[0],0,p[2]];
+const skirtMesh=new Mesh(), NU=PLEATS*32;
+grid(skirtMesh,NU,90,(u,v)=>skirtPoint(u,v,0),(p,u,v)=>[u*PLEATS,v,1,0],radial,true);
+grid(skirtMesh,NU,40,(u,v)=>skirtPoint(u,v,0.0042),(p,u,v)=>[u*PLEATS,v,mix(.25,.55,v),1],radial,true);
+grid(skirtMesh,NU,3,(u,v)=>skirtPoint(u,1,0.0042*v),(p,u)=>[u*PLEATS,1,.8,2],()=>[0,-1,0],true);
+
+/* waistband */
+function band(y0,y1,grow){
+  return (u,v)=>{
+    const phi=u*Math.PI*2, c=Math.cos(phi), s=Math.sin(phi);
+    const rx=PROFILE[0][1]+grow(v), rz=PROFILE[0][2]+grow(v), e=0.92;
+    const x=Math.sign(c)*Math.pow(Math.abs(c),e)*rx;
+    const z=PROFILE[0][3]+Math.sign(s)*Math.pow(Math.abs(s),e)*rz;
+    return [x, mix(y0,y1,v)+hipTilt(x), z];
+  };
+}
+grid(skirtMesh,240,16,band(WAIST_Y-0.006,WAIST_Y+0.03,v=>0.001+0.0045*Math.pow(Math.sin(Math.PI*clamp(v,.02,.98)),.35)),
+  (p,u,v)=>[u*PLEATS,v,1,3],radial,true);
+
+/* tucked blouse, continuing past the top of the frame */
+grid(skirtMesh,240,60,(u,v)=>{
+  const phi=u*Math.PI*2, c=Math.cos(phi), s=Math.sin(phi);
+  const y=mix(WAIST_Y+0.02,1.16,v);
+  const puff=0.007*smooth(0,.2,v)-0.005*(1-smooth(0,.1,v));
+  const fold=0.0024*Math.sin(phi*17+Math.sin(v*5+phi*3)*1.6)*(1-smooth(.1,.55,v))
+            +0.0015*Math.sin(phi*7-v*14)*smooth(0,.2,v);
+  const rx=0.118+puff+fold+0.022*v*v, rz=0.089+puff+fold+0.020*v*v;
+  const x=c*rx;
+  return [x, y+hipTilt(x)*(1-v), PROFILE[0][3]+s*rz];
+},(p,u,v)=>[u*PLEATS,v,mix(.72,1,smooth(0,.16,v)),4],radial,true);
+
+/* ---------- shaders ---------- */
+const COMMON=`#version 300 es
+precision highp float;
+precision highp sampler2DShadow;
+`;
+const DEFORM=`
+uniform float uTime;
+uniform mat3 uModel;
+vec3 deform(vec3 p){
+  float h=smoothstep(0.05,0.85,p.y);
+  p.x+=0.0042*sin(uTime*0.55)*h;
+  p.z+=0.0016*sin(uTime*0.55+1.3)*h;
+  float br=sin(uTime*1.45);
+  float t=smoothstep(0.94,1.10,p.y);
+  p.xz*=1.0+0.012*br*t;
+  p.y+=0.0022*br*smoothstep(0.85,1.1,p.y);
+  return uModel*p;
+}`;
+const VS=COMMON+DEFORM+`
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec4 aDat;
+uniform mat4 uViewProj,uLight;
+out vec3 vPos,vNor; out vec4 vDat; out vec4 vShadow;
+void main(){
+  vec3 w=deform(aPos);
+  vPos=w; vNor=uModel*aNor; vDat=aDat;
+  vShadow=uLight*vec4(w+vNor*0.0035,1.0);
+  gl_Position=uViewProj*vec4(w,1.0);
+}`;
+const VS_SHADOW=COMMON+DEFORM+`
+layout(location=0) in vec3 aPos;
+uniform mat4 uLight;
+void main(){ gl_Position=uLight*vec4(deform(aPos),1.0); }`;
+const FS_SHADOW=COMMON+`void main(){}`;
+
+const LIGHTING=`
+in vec3 vPos,vNor; in vec4 vDat; in vec4 vShadow;
+uniform vec3 uEye,uKey;
+uniform sampler2DShadow uMap;
+out vec4 outColor;
+float shadow(){
+  vec3 q=vShadow.xyz/vShadow.w*0.5+0.5;
+  float s=0.0;
+  for(int i=0;i<40;i++){
+    float a=float(i)*2.39996, r=sqrt((float(i)+0.5)/40.0)*0.017;
+    s+=texture(uMap,vec3(q.xy+vec2(cos(a),sin(a))*r,q.z-0.0016));
+  }
+  return s/40.0;
+}
+const vec3 FILL=normalize(vec3(0.85,0.15,0.55));
+const vec3 RIM_R=normalize(vec3(0.85,0.30,-0.55));
+const vec3 RIM_L=normalize(vec3(-0.90,0.20,-0.50));
+float sat(float x){return clamp(x,0.0,1.0);}
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float noise(vec2 p){
+  vec2 i=floor(p),f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+}
+vec3 toSRGB(vec3 c){return pow(clamp(c,0.0,1.0),vec3(1.0/2.2));}
+`;
+
+const FS_LEG=COMMON+LIGHTING+`
+void main(){
+  vec3 N=normalize(vNor), V=normalize(uEye-vPos), L=uKey;
+  float phi=vDat.x, y=vDat.y, side=vDat.w;
+  float NdV=sat(dot(N,V));
+  float sh=shadow();
+
+  float top=0.682+0.005*cos(phi)-0.002*sin(phi);
+  float aa=max(fwidth(y),0.0004);
+  float stock=1.0-smoothstep(top-aa,top+aa,y);
+
+  /* skirt occlusion: soft contact darkening under the hem */
+  float hemAO=1.0-0.38*smoothstep(0.690,0.772,y);
+  float ao=vDat.z*hemAO;
+
+  /* skin with wrapped, colour-shifted diffuse (cheap subsurface scattering) */
+  vec3 alb=vec3(0.96,0.66,0.54);
+  float front=exp(-pow(atan(sin(phi-1.5708),cos(phi-1.5708))/0.75,2.0));
+  float knee=exp(-pow((y-0.475)/0.045,2.0))*front;
+  alb=mix(alb,vec3(0.86,0.44,0.38),knee*0.38);
+  alb=mix(alb,vec3(0.89,0.47,0.40),0.40*exp(-pow((y-top-0.003)/0.005,2.0)));
+  alb*=0.985+0.03*noise(vec2(phi*14.0,y*190.0));
+
+  float nl=dot(N,L);
+  vec3 wrap=vec3(0.55,0.36,0.28);
+  vec3 dif=clamp((vec3(min(nl,mix(1.0,0.72,smoothstep(0.62,0.70,y))))+wrap)/(1.0+wrap),0.0,1.0);
+  dif*=dif;
+  vec3 shTint=mix(vec3(0.50,0.33,0.34),vec3(1.0),sh);
+  vec3 amb=mix(vec3(0.34,0.25,0.27),vec3(0.50,0.48,0.52),N.y*0.5+0.5);
+  float fill=sat((dot(N,FILL)+0.3)/1.3);
+  vec3 light=dif*shTint*vec3(1.06,0.99,0.93)*0.86 + amb*0.66 + fill*vec3(0.20,0.20,0.25);
+  vec3 col=alb*light*mix(vec3(ao),vec3(1.0),vec3(0.14,0.04,0.02));
+  col+=vec3(0.16,0.025,0.01)*exp(-pow((nl-0.02)/0.28,2.0))*ao*0.55;
+
+  vec3 H=normalize(L+V);
+  col+=vec3(1.0,0.94,0.9)*pow(sat(dot(N,H)),18.0)*0.07*sh*ao*(1.0-0.7*smoothstep(0.64,0.70,y));
+
+  /* ---- sheer stocking ---- */
+  float welt=smoothstep(top-0.034-aa,top-0.034+aa,y)*stock;
+  float stretch=0.12*exp(-pow((y-0.318)/0.075,2.0))+0.16*knee+0.10*smoothstep(0.52,0.66,y);
+  float density=0.68*(1.0-stretch*0.9)+0.12*(1.0-smoothstep(0.08,0.24,y));
+  float knit=noise(vec2(phi*95.0,y*900.0))-0.5;
+  float fade=clamp(1.0-fwidth(y)*700.0,0.0,1.0);
+  density*=1.0+knit*0.22*fade+(noise(vec2(phi*5.0,y*55.0))-0.5)*0.10;
+  float alpha=1.0-exp(-density/max(NdV,0.07));
+  alpha=clamp(alpha+0.03,0.0,0.975);
+
+  /* welt: denser, with stitched edges and fine ribs */
+  float rib=0.5+0.5*sin((y-top)*1900.0);
+  float st1=exp(-pow((y-(top-0.0028))/0.0013,2.0));
+  float st2=exp(-pow((y-(top-0.033))/0.0014,2.0));
+  alpha=mix(alpha,clamp(0.87+0.11*(1.0-NdV)+0.04*(rib-0.5),0.0,0.98),welt);
+  alpha=mix(alpha,0.96,max(st1,st2)*stock*0.8);
+
+  vec3 nylon=vec3(0.010,0.009,0.014);
+  float nLit=sat(nl*0.6+0.4)*mix(0.4,1.0,sh);
+  vec3 sc=nylon*(0.55+1.3*nLit);
+  float sheen=pow(sat(dot(N,H)),9.0)*0.075+pow(sat(dot(N,H)),45.0)*0.07;
+  sheen*=mix(0.35,1.0,sh);
+  sheen+=pow(sat(dot(N,normalize(FILL+V))),14.0)*0.028;
+  sheen*=(1.0+knit*0.7*fade)*(1.0-0.5*welt)*ao;
+  vec3 through=col*mix(vec3(0.95,0.88,0.88),vec3(1.0),1.0-alpha);
+  vec3 sock=mix(through,sc*mix(1.0,ao,0.5),alpha)+vec3(0.82,0.80,0.92)*sheen;
+  sock+=vec3(0.030,0.028,0.040)*(st1+st2)*nLit;
+  col=mix(col,sock,stock);
+
+  /* rim light */
+  float fr=pow(1.0-NdV,3.0);
+  float rimR=sat(dot(N,RIM_R)+0.25), rimL=sat(dot(N,RIM_L)+0.15);
+  vec3 rim=vec3(1.0,0.86,0.84)*rimR*0.55+vec3(0.74,0.80,1.0)*rimL*0.38;
+  col+=rim*fr*ao*mix(1.0,0.30,stock);
+
+  outColor=vec4(toSRGB(col),1.0);
+}`;
+
+const FS_CLOTH=COMMON+LIGHTING+`
+void main(){
+  vec3 V=normalize(uEye-vPos), L=uKey;
+  vec3 N=normalize(vNor);
+  int kind=int(vDat.w+0.5);
+  if(kind==1) N=-N;
+  float u=vDat.x, v=vDat.y, ao=vDat.z;
+  float NdV=sat(dot(N,V));
+  float sh=shadow();
+  float nl=dot(N,L);
+  vec3 H=normalize(L+V);
+  vec3 alb; float spec=0.05, gloss=14.0, wrapK=0.25;
+
+  if(kind==4){
+    alb=vec3(0.83,0.81,0.82); spec=0.03; wrapK=0.5;
+  }else{
+    alb=vec3(0.052,0.066,0.150);
+    float tw=sin((u*260.0+v*420.0));
+    float fade=clamp(1.0-fwidth(u*260.0+v*420.0)*0.45,0.0,1.0);
+    alb*=1.0+0.10*tw*fade+(noise(vec2(u*40.0,v*130.0))-0.5)*0.16;
+    if(kind==0){
+      float w=max(fwidth(v),0.001);
+      float s1=smoothstep(0.845-w,0.845+w,v)-smoothstep(0.882-w,0.882+w,v);
+      float s2=smoothstep(0.905-w,0.905+w,v)-smoothstep(0.920-w,0.920+w,v);
+      alb=mix(alb,vec3(0.72,0.70,0.72),max(s1,s2));
+      /* crease shading inside each pleat */
+      float f=fract(u);
+      ao*=1.0-0.45*smoothstep(0.82,0.93,f)*(1.0-smoothstep(0.97,1.0,f))*smoothstep(0.08,0.4,v);
+      ao*=1.0-0.22*(1.0-smoothstep(0.0,0.14,f))*smoothstep(0.1,0.5,v);
+      ao*=mix(0.72,1.0,smoothstep(0.0,0.09,v));
+      alb*=1.0+0.55*exp(-pow((f-0.80)/0.025,2.0))*smoothstep(0.1,0.4,v);
+      alb*=1.0+0.4*smoothstep(0.985,0.993,v);
+    }
+    if(kind==3){
+      float st=exp(-pow((v-0.18)/0.035,2.0))+exp(-pow((v-0.82)/0.035,2.0));
+      alb*=1.0+0.7*st*step(0.35,fract(u*16.0));
+    }
+  }
+  float dif=sat((nl+wrapK)/(1.0+wrapK));
+  vec3 amb=mix(vec3(0.34,0.31,0.36),vec3(0.55,0.55,0.60),N.y*0.5+0.5);
+  float fill=sat((dot(N,FILL)+0.3)/1.3);
+  vec3 light=dif*mix(0.35,1.0,sh)*vec3(1.08,1.02,0.96)*0.95+amb*0.7+fill*vec3(0.20,0.20,0.26);
+  if(kind==4) light=dif*mix(0.6,1.0,sh)*vec3(0.62,0.59,0.56)+amb*0.82+fill*0.16;
+  vec3 col=alb*light*ao;
+  col+=vec3(0.55,0.6,0.85)*pow(sat(dot(N,H)),gloss)*spec*sh*ao;
+  float fr=pow(1.0-NdV,3.0);
+  col+=(vec3(1.0,0.88,0.86)*sat(dot(N,RIM_R)+0.2)*0.22+vec3(0.7,0.78,1.0)*sat(dot(N,RIM_L)+0.2)*0.16)*fr*ao;
+  outColor=vec4(toSRGB(col),1.0);
+}`;
+
+function program(vs,fs){
+  const p=gl.createProgram();
+  for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
+    const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p,s);
+  }
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u={};
+  for(const n of ['uTime','uModel','uViewProj','uLight','uEye','uKey','uMap']) u[n]=gl.getUniformLocation(p,n);
+  return {p,u};
+}
+function upload(mesh){
+  const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
+  const vb=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,vb);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(mesh.v),gl.STATIC_DRAW);
+  [[0,3,0],[1,3,12],[2,4,24]].forEach(([l,n,o])=>{
+    gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l,n,gl.FLOAT,false,40,o);});
+  const ib=gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(mesh.i),gl.STATIC_DRAW);
+  return {vao,n:mesh.i.length};
+}
+
+/* ---------- matrices (column major) ---------- */
+function mul(a,b){
+  const o=new Float32Array(16);
+  for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}
+  return o;
+}
+const norm=v=>{const l=Math.hypot(...v);return v.map(x=>x/l);};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+function lightMatrix(dir){
+  const z=norm(dir), x=norm(cross([0,1,0],z)), y=cross(z,x);
+  const c=[0,0.55,0], e=c.map((v,i)=>v+z[i]*2);
+  const view=new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1]);
+  const s=0.66, n=1, f=3;
+  const proj=new Float32Array([1/s,0,0,0, 0,1/s,0,0, 0,0,-2/(f-n),0, 0,0,-(f+n)/(f-n),1]);
+  return mul(proj,view);
+}
+// off-axis perspective: verticals stay vertical, frame is defined on the z=0 plane
+function camera(eye,aspect){
+  const yLo=0.066, yHi=1.074, D=eye[2], n=0.5, f=8, k=n/D;
+  const hw=(yHi-yLo)/2*aspect;
+  const l=(-hw-eye[0])*k, r=(hw-eye[0])*k, b=(yLo-eye[1])*k, t=(yHi-eye[1])*k;
+  const proj=new Float32Array([2*n/(r-l),0,0,0, 0,2*n/(t-b),0,0,
+    (r+l)/(r-l),(t+b)/(t-b),-(f+n)/(f-n),-1, 0,0,-2*f*n/(f-n),0]);
+  const view=new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, -eye[0],-eye[1],-eye[2],1]);
+  return mul(proj,view);
+}
+
+/* ---------- scene ---------- */
+const pShadow=program(VS_SHADOW,FS_SHADOW), pLeg=program(VS,FS_LEG), pCloth=program(VS,FS_CLOTH);
+const mLeg=upload(legMesh), mCloth=upload(skirtMesh);
+
+const SM=2048;
+const depth=gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D,depth);
+gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,SM,SM);
+for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],
+  [gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],
+  [gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE],[gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL]])
+  gl.texParameteri(gl.TEXTURE_2D,k,v);
+const fbo=gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,depth,0);
+
+const KEY=norm([-0.62,0.62,0.55]);
+const LM=lightMatrix(KEY);
+gl.enable(gl.DEPTH_TEST);
+
+function resize(){
+  const dpr=Math.min(Math.max(window.devicePixelRatio||1,1)*1.5,2.5);
+  const w=Math.max(1,Math.round(canvas.clientWidth*dpr)), h=Math.max(1,Math.round(canvas.clientHeight*dpr));
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+}
+
+function frame(ms){
+  const t=ms*0.001;
+  resize();
+  const yaw=-0.30+0.035*Math.sin(t*0.23);
+  const c=Math.cos(yaw), s=Math.sin(yaw);
+  const model=new Float32Array([c,0,-s, 0,1,0, s,0,c]);
+  const eye=[0.02*Math.sin(t*0.17), 0.60+0.008*Math.sin(t*0.29), 2.7];
+  const vp=camera(eye,canvas.width/canvas.height);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.viewport(0,0,SM,SM);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(pShadow.p);
+  gl.uniform1f(pShadow.u.uTime,t);
+  gl.uniformMatrix3fv(pShadow.u.uModel,false,model);
+  gl.uniformMatrix4fv(pShadow.u.uLight,false,LM);
+  for(const m of [mLeg,mCloth]){gl.bindVertexArray(m.vao);gl.drawElements(gl.TRIANGLES,m.n,gl.UNSIGNED_INT,0);}
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clearColor(245/255,245/255,247/255,1);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  for(const [pr,m] of [[pLeg,mLeg],[pCloth,mCloth]]){
+    gl.useProgram(pr.p);
+    gl.uniform1f(pr.u.uTime,t);
+    gl.uniformMatrix3fv(pr.u.uModel,false,model);
+    gl.uniformMatrix4fv(pr.u.uViewProj,false,vp);
+    gl.uniformMatrix4fv(pr.u.uLight,false,LM);
+    gl.uniform3fv(pr.u.uEye,eye);
+    gl.uniform3fv(pr.u.uKey,KEY);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,depth);
+    gl.uniform1i(pr.u.uMap,0);
+    gl.bindVertexArray(m.vao);
+    gl.drawElements(gl.TRIANGLES,m.n,gl.UNSIGNED_INT,0);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

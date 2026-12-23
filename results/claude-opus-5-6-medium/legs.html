@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Challenge 01</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#F5F5F7}
+canvas{display:block;position:fixed;left:0;top:0;width:100%;height:100%;background:#F5F5F7}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+'use strict';
+/* Units are centimetres. +y up, the figure faces +z, her left is +x. */
+
+// ---------------------------------------------------------------- maths
+const PI = Math.PI, TAU = PI * 2, rad = d => d * PI / 180;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const mix = (a, b, t) => a + (b - a) * t;
+const sstep = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+const gauss = x => Math.exp(-x * x);
+const norm3 = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const hash = n => { const s = Math.sin(n * 127.1 + 11.7) * 43758.5453; return s - Math.floor(s); };
+// 3x3 row-major rotations
+const RX = a => { const c = Math.cos(a), s = Math.sin(a); return [1,0,0, 0,c,-s, 0,s,c]; };
+const RY = a => { const c = Math.cos(a), s = Math.sin(a); return [c,0,s, 0,1,0, -s,0,c]; };
+const RZ = a => { const c = Math.cos(a), s = Math.sin(a); return [c,-s,0, s,c,0, 0,0,1]; };
+const mul3 = (a, b) => { const o = []; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++)
+  o.push(a[i*3]*b[j] + a[i*3+1]*b[3+j] + a[i*3+2]*b[6+j]); return o; };
+const app = (m, x, y, z) => [m[0]*x+m[1]*y+m[2]*z, m[3]*x+m[4]*y+m[5]*z, m[6]*x+m[7]*y+m[8]*z];
+// 4x4 column-major
+const mul4 = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+  let s = 0; for (let k = 0; k < 4; k++) s += a[k*4+r] * b[c*4+k]; o[c*4+r] = s; } return o; };
+function lookAt(e, t, up) {
+  const z = norm3([e[0]-t[0], e[1]-t[1], e[2]-t[2]]), x = norm3(cross(up, z)), y = cross(z, x);
+  return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1]);
+}
+function perspective(tanHalf, asp, n, f) {
+  const k = 1 / tanHalf; return new Float32Array([k/asp,0,0,0, 0,k,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]);
+}
+function ortho(r, n, f) { return new Float32Array([1/r,0,0,0, 0,1/r,0,0, 0,0,-2/(f-n),0, 0,0,-(f+n)/(f-n),1]); }
+
+// Smooth (non-uniform Hermite) interpolation through table rows [key, v1, v2, ...]
+function spline(tab, x, out) {
+  const n = tab.length; let i = 0;
+  if (x <= tab[0][0]) x = tab[0][0]; if (x >= tab[n-1][0]) x = tab[n-1][0];
+  while (i < n - 2 && x > tab[i+1][0]) i++;
+  const p1 = tab[i], p2 = tab[i+1], p0 = tab[Math.max(0, i-1)], p3 = tab[Math.min(n-1, i+2)];
+  const h = p2[0]-p1[0], t = (x-p1[0])/h, t2 = t*t, t3 = t2*t;
+  for (let k = 1; k < p1.length; k++) {
+    const m1 = (p2[k]-p0[k])/(p2[0]-p0[0])*h, m2 = (p3[k]-p1[k])/(p3[0]-p1[0])*h;
+    out[k-1] = (2*t3-3*t2+1)*p1[k] + (t3-2*t2+t)*m1 + (-2*t3+3*t2)*p2[k] + (t3-t2)*m2;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- mesh store
+const P = [], D = [], Nn = [], I = [];
+// grid of (cols+1) x rows, column 0 and column cols coincide (closed tube)
+function addGrid(cols, rows, fn, flip) {
+  const base = P.length / 3, W = cols + 1, pts = new Float32Array(W * rows * 3);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < W; c++) {
+    const o = fn(c, r), q = (r*W + c)*3;
+    pts[q] = o[0]; pts[q+1] = o[1]; pts[q+2] = o[2];
+    P.push(o[0], o[1], o[2]); D.push(o[3], o[4], o[5], o[6]);
+  }
+  const at = (c, r) => { const q = (r*W + c)*3; return [pts[q], pts[q+1], pts[q+2]]; };
+  const s = flip ? -1 : 1;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < W; c++) {
+    const cl = c === 0 ? cols - 1 : c - 1, cr = c === cols ? 1 : c + 1;
+    const a = at(cl, r), b = at(cr, r), d = at(c, Math.max(0, r-1)), e = at(c, Math.min(rows-1, r+1));
+    const n = norm3(cross([b[0]-a[0], b[1]-a[1], b[2]-a[2]], [e[0]-d[0], e[1]-d[1], e[2]-d[2]]));
+    Nn.push(n[0]*s, n[1]*s, n[2]*s);
+  }
+  for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols; c++) {
+    const i = base + r*W + c; I.push(i, i+1, i+W, i+1, i+W+1, i+W);
+  }
+}
+
+// ---------------------------------------------------------------- legs
+const HIP_Y = 86, KNEE_Y = 48, EDGE = 65.6;          // EDGE = height of the stocking top
+// y, outer, inner, front, back radius
+const LEG = [
+  [-8, 2.9,2.9,3.5,3.9], [4, 2.85,2.85,3.4,3.9], [9, 2.75,2.8,3.15,3.75], [13, 2.55,2.55,3.0,3.55], [18, 2.8,2.85,3.2,3.95],
+  [25, 3.75,3.85,3.8,5.5], [31, 4.6,4.85,4.35,6.75], [35, 4.95,5.0,4.6,7.0], [40, 4.65,4.5,4.7,6.2],
+  [44, 4.35,4.35,4.75,5.4], [48, 4.5,4.6,4.9,5.1], [52, 4.75,4.9,5.05,5.35], [57, 5.5,5.55,5.75,6.1],
+  [64, 6.7,6.35,6.75,7.3], [71, 7.65,6.95,7.5,8.3], [78, 8.2,7.2,8.0,9.1], [86, 8.0,7.0,8.0,9.4], [92, 7,6.3,7,8]
+];
+function anatomy(y, th) {
+  const arc = th * 5;                                // rough arc length from the front line, + = outer
+  let d = 0;
+  const b = (h, y0, sy, a0, sa) => { d += h * gauss((y-y0)/sy) * gauss((arc-a0)/sa); };
+  // patella: a soft-edged plateau
+  const pe = Math.hypot((y-48.8)/3.5, arc/3.0);
+  d += 0.50 * (1 - sstep(0.1, 1.35, pe));
+  b(-0.20, 45.8, 2.3, -3.1, 1.6); b(-0.20, 45.8, 2.3, 3.1, 1.6);   // hollows beside the patellar tendon
+  b(-0.18, 53.2, 2.0, 0.2, 2.6);                                      // suprapatellar dip
+  b(0.26, 44.3, 2.3, 0, 1.0); b(0.26, 41.6, 1.5, 0, 1.3);             // tendon, tibial tuberosity
+  b(0.55, 54.6, 3.4, -4.6, 2.5); b(0.28, 58.5, 4.6, 4.8, 2.6);        // vastus medialis / lateralis
+  b(-0.16, 60, 7, -8.5, 2.2);                                         // sartorius line
+  d += 0.10 * gauss((arc+0.7)/2.0) * sstep(12, 20, y) * (1 - sstep(34, 41, y));   // tibial crest
+  b(0.35, 31.5, 5, -9.2, 3.4); b(0.22, 36.5, 5, 9.2, 3.4);            // gastrocnemius heads
+  const m = (h, y0, t0, sy, st) => { d += h * gauss((y-y0)/sy) * gauss((th-t0)/st); };
+  m(0.42, 11.0, -1.45, 2.0, 0.46); m(0.40, 9.7, 1.65, 2.1, 0.44);     // malleoli
+  m(-0.32, 14.5, -2.25, 4.5, 0.36); m(-0.32, 14.5, 2.25, 4.5, 0.36);  // hollows by the Achilles tendon
+  m(0.25, 46, -2.45, 5, 0.22); m(0.25, 46, 2.45, 5, 0.22);            // hamstring tendons
+  return d;
+}
+function addLeg(side, H, pose) {
+  const Rt = mul3(RZ(rad(-pose.add) * side), mul3(RX(rad(-pose.flex)), RY(rad(pose.twist) * side)));
+  const Rk = mul3(RZ(rad(pose.valgus) * side), RX(rad(pose.knee)));
+  // rings, concentrated around the stocking edge
+  const ys = [];
+  for (let y = -8; y < 91;) { ys.push(y); const q = Math.abs(y - EDGE);
+    y += q < 0.7 ? 0.05 : q < 4.2 ? 0.13 : 0.33; }
+  const cols = 168, v = [0,0,0,0];
+  addGrid(cols, ys.length, (c, r) => {
+    const th = (c / cols - 0.5) * TAU, y0 = ys[r], s = y0 - EDGE;
+    // the edge dips a little toward the back/inside, the way elastic settles
+    const y = y0 + (0.35 * Math.cos(th) - 0.18 * Math.sin(th*2 + 0.6)) * gauss(s / 7);
+    spline(LEG, y, v);
+    const sn = Math.sin(th), cs = Math.cos(th);
+    const a = sn > 0 ? v[0] : v[1], b = cs > 0 ? v[2] : v[3];
+    let R = a * b / Math.sqrt((b*sn)*(b*sn) + (a*cs)*(a*cs)) + anatomy(y, th);
+    // soft tissue: gentle pinch under the elastic, slight fullness above it
+    const soft = 0.8 + 0.2 * Math.cos(th * 2 + 1.0 * side);
+    R -= 0.27 * soft * (s < 0 ? gauss((s + 0.9) / 2.6) : gauss(0.9/2.6) * gauss(s / 0.75));
+    R += 0.17 * soft * sstep(0, 1.3, s) * gauss((s - 1.3) / 2.6);
+    // fabric thickness, then the thicker rolled welt
+    R += 0.05 * (1 - sstep(-0.05, 0.05, s));
+    R += 0.13 * sstep(-3.3, -3.1, s) * (1 - sstep(-0.12, 0.08, s)) + 0.05 * gauss((s + 0.28) / 0.2);
+    const x = R * sn * side, z = R * cs;
+    const w = sstep(42, 54, y);
+    const t = app(Rt, x, y - HIP_Y, z);
+    const k = app(Rk, x, y - KNEE_Y, z + 0.6);
+    const u = app(Rt, k[0], k[1] + KNEE_Y - HIP_Y, k[2] - 0.6);
+    return [H[0] + mix(u[0], t[0], w), H[1] + mix(u[1], t[1], w), H[2] + mix(u[2], t[2], w), 0, y0, th, side];
+  }, side < 0);
+}
+
+// ---------------------------------------------------------------- skirt
+const SK = { x: -1.3, top: 100.2, hem: 71.4, n: 26, tilt: rad(-3.0) };
+// t, rx, rz
+const SKP = [[0,13.1,9.9],[0.12,14.3,10.9],[0.3,16.4,12.7],[0.5,18.2,14.2],[0.75,20.2,16.0],[1,22.2,17.8]];
+function pelvis(x, y, z) {                            // pelvic tilt + shift over the standing leg
+  const c = Math.cos(SK.tilt), s = Math.sin(SK.tilt), py = y - 90;
+  return [SK.x + x*c - py*s, 90 + x*s + py*c, z];
+}
+function pleatRaw(p, ov) {                            // knife pleat cross-section incl. the fold-under
+  const k = Math.floor(p); p -= k;
+  return p < 0.7 ? [k + p/0.7*(1+ov), -1 + 2*Math.pow(p/0.7, 0.8)] : [k + 1 + ov*(1-(p-0.7)/0.3), 1 - 2*(p-0.7)/0.3];
+}
+function skirtPoint(u, t, off) {                      // u in pleats, t 0 waist .. 1 hem
+  const k = Math.floor(u);
+  const at = uu => {
+    const kk = ((Math.floor(uu) % SK.n) + SK.n) % SK.n;
+    const ov = mix(0.42, 0.20 + 0.16 * hash(kk), t);
+    let A = 0, B = 0; const M = 4, w = 0.07;
+    for (let i = -M; i <= M; i++) { const q = pleatRaw(uu + i*w/M, ov); A += q[0]; B += q[1]; }
+    A /= 2*M+1; B /= 2*M+1;
+    const swing = (hash(kk*3.1+2) - 0.5) * 0.30 * t * t;
+    const fr = uu - Math.floor(uu);
+    const ang = (A + swing * Math.sin(fr * PI)) / SK.n * TAU - PI;
+    const v = spline(SKP, t, [0,0]);
+    const amp = mix(0.22, 1.35, Math.pow(t, 0.9)) * (0.85 + 0.35 * hash(kk*1.7+5) * t);
+    const wave = 1 + t*t*(0.030*Math.sin(ang*3+0.7) + 0.026*Math.sin(ang*5+2.1));
+    return [(v[0]*wave + B*amp) * Math.sin(ang), (v[1]*wave + B*amp) * Math.cos(ang), ang];
+  };
+  const p = at(u); if (!off) return p;
+  const e = 0.05, a = at(u - e), b = at(u + e);
+  let nx = b[1]-a[1], nz = -(b[0]-a[0]); const l = Math.hypot(nx, nz) || 1; nx /= l; nz /= l;
+  // outward for the visible face; orientation follows the curve direction
+  return [p[0] + nx*off, p[1] + nz*off, p[2]];
+}
+function addSkirt() {
+  const per = 34, cols = SK.n * per, rowsO = 60, rowsH = 7, rowsI = 10, TH = 0.15;
+  addGrid(cols, rowsO + rowsH + rowsI, (c, r) => {
+    const u = c / per; let t, off, dy = 0;
+    if (r < rowsO) { t = Math.pow(r / (rowsO-1), 0.92); off = 0; }
+    else if (r < rowsO + rowsH) { const a = (r - rowsO + 1) / (rowsH + 1) * PI; t = 1; off = TH*0.5*(1-Math.cos(a)); dy = -TH*0.5*Math.sin(a); }
+    else { t = 1 - 0.11 * (r - rowsO - rowsH) / (rowsI-1); off = TH; }
+    const q = skirtPoint(u % SK.n, t, off);
+    const hemY = SK.hem + 0.45*Math.sin(q[2]*2+1) - 0.40*Math.sin(q[2]*5+0.4);
+    const w = pelvis(q[0], mix(SK.top, hemY, t) + dy, q[1]);
+    return [w[0], w[1], w[2], 1, t, u, r >= rowsO + rowsH ? 1 : 0];
+  }, true);
+  // waistband
+  const wb = [[-0.35,-0.5],[-0.35,0],[-0.05,0.02],[0.12,0.12],[0.2,0.3],[0.22,0.8],[0.22,1.4],[0.22,2.1],[0.22,2.7],[0.2,3.1],[0.1,3.3],[-0.1,3.38],[-0.5,3.38],[-0.9,3.2]];
+  addGrid(200, wb.length, (c, r) => {
+    const a = c/200*TAU - PI, q = wb[r], w = pelvis((13.25+q[0]-q[1]*0.05)*Math.sin(a), 99.4+q[1], (10.05+q[0]-q[1]*0.05)*Math.cos(a));
+    return [w[0], w[1], w[2], 2, q[1], a*12, 0];
+  }, false);
+  // tucked-in knit top, only its lowest few centimetres are in frame
+  addGrid(260, 60, (c, r) => {
+    const a = c/260*TAU - PI, h = r/59*16, y = 101 + h;
+    const f = Math.exp(-h/6);
+    const fold = f*(0.28*Math.sin(a*17+Math.sin(a*3)*2+h*0.12) + 0.2*Math.sin(a*29+1.3+h*0.2)) + 0.75*gauss((h-4.6)/2.4);
+    const w = pelvis((12.5+fold+h*0.06)*Math.sin(a), y, (9.35+fold+h*0.05)*Math.cos(a));
+    return [w[0], w[1], w[2], 3, h, a, 0];
+  }, false);
+}
+addLeg(-1, [-9.7, 87.2, 0], { add: 4.4, flex: 0, twist: 4, knee: 1.5, valgus: 3.2 });
+addLeg( 1, [ 7.0, 86.2, 0.4], { add: -1.2, flex: 19, twist: 13, knee: 35, valgus: 2.5 });
+addSkirt();
+const VERTS = P.length / 3, COUNT = I.length;
+const posA = new Float32Array(P), norA = new Float32Array(Nn), datA = new Float32Array(D), idxA = new Uint32Array(I);
+P.length = Nn.length = D.length = I.length = 0;
+
+// ---------------------------------------------------------------- lights
+const KEY = norm3([0.80, 0.52, 0.62]), FILL = norm3([-0.88, 0.16, 0.50]);
+const RIML = norm3([-0.85, 0.30, -0.62]), RIMR = norm3([0.80, 0.42, -0.60]);
+
+// ---------------------------------------------------------------- shaders
+const BW = 1024, BH = Math.ceil(VERTS / 1024);
+const HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\n';
+const VS_DEPTH = HEAD + `layout(location=0) in vec3 aP;uniform mat4 uM;void main(){gl_Position=uM*vec4(aP,1.);}`;
+const FS_DEPTH = HEAD + `void main(){}`;
+// every vertex is one texel: accumulate its visibility toward the current light sample
+const VS_BAKE = HEAD + `
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;
+uniform mat4 uM;uniform vec3 uD;uniform vec4 uW;uniform sampler2D uS;out vec4 vC;
+float tap(vec2 u,float z){return z<=textureLod(uS,u,0.).r?1.:0.;}
+void main(){
+  float nd=dot(aN,uD);
+  vec4 q=uM*vec4(aP+aN*.17+uD*.14,1.);vec3 s=q.xyz*.5+.5;
+  float v=0.;const float e=.0011;
+  v+=tap(s.xy+vec2(e,e*.4),s.z);v+=tap(s.xy+vec2(-e*.4,e),s.z);
+  v+=tap(s.xy+vec2(-e,-e*.4),s.z);v+=tap(s.xy+vec2(e*.4,-e),s.z);
+  v*=.25;
+  vC=vec4(uW.x*v,uW.y*v*max(nd,0.)*4.,uW.z*v,uW.w*v);
+  ivec2 t=ivec2(gl_VertexID%${BW},gl_VertexID/${BW});
+  gl_Position=vec4((vec2(t)+.5)/vec2(${BW}.,${BH}.)*2.-1.,0.,1.);gl_PointSize=1.;
+}`;
+const FS_BAKE = HEAD + `in vec4 vC;out vec4 o;void main(){o=vC;}`;
+const VS = HEAD + `
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aD;
+uniform mat4 uVP;uniform float uT;uniform vec4 uN;uniform sampler2D uBake;
+out vec3 vP,vN;out vec4 vD,vB;
+void main(){
+  vec3 p=aP;
+  // one shared deformation field, so skin, stocking and skirt always stay in contact
+  float h=smoothstep(4.,96.,p.y);
+  p.x+=.55*sin(uT*.52)*h*h; p.z+=.25*sin(uT*.41+1.)*h;
+  float k=exp(-pow((p.y-48.)/16.,2.))*smoothstep(-1.,4.,p.x);
+  p.z+=.35*sin(uT*.52+.6)*k; p.x+=.25*sin(uT*.52+.6)*k;
+  float br=.5+.5*sin(uT*1.45);
+  float b=smoothstep(88.,108.,p.y); p.xz+=normalize(p.xz-vec2(-1.3,0.)+1e-4)*b*br*.22; p.y+=b*br*.18;
+  if(aD.x>.5&&aD.x<1.5){float t=aD.y*aD.y;float a=aD.z*.2417;
+    p.x+=t*.34*sin(uT*.95+a*2.);p.z+=t*.26*sin(uT*.8+a*3.+1.);p.y+=t*.08*sin(uT*1.1+a*2.);}
+  vP=p;vN=aN;vD=aD;
+  vB=texelFetch(uBake,ivec2(gl_VertexID%${BW},gl_VertexID/${BW}),0)/max(uN,vec4(1e-5));
+  gl_Position=uVP*vec4(p,1.);
+}`;
+const v3 = a => `vec3(${a.map(x => x.toFixed(5)).join(',')})`;
+const FS = HEAD + `
+in vec3 vP,vN;in vec4 vD,vB;uniform vec3 uE;out vec4 o;
+const vec3 K=${v3(KEY)},F=${v3(FILL)},R1=${v3(RIML)},R2=${v3(RIMR)};
+const vec3 cK=vec3(1.,.955,.90)*2.05,cF=vec3(.97,.94,1.)*.62,cR=vec3(1.,.97,.95);
+float sat(float x){return clamp(x,0.,1.);}
+float h13(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
+float vn(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(mix(h13(i),h13(i+vec3(1,0,0)),f.x),mix(h13(i+vec3(0,1,0)),h13(i+vec3(1,1,0)),f.x),f.y),
+  mix(mix(h13(i+vec3(0,0,1)),h13(i+vec3(1,0,1)),f.x),mix(h13(i+vec3(0,1,1)),h13(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float ggx(vec3 N,vec3 V,vec3 L,float r,float f0){
+  vec3 H=normalize(V+L);float a=r*r,a2=a*a,nh=sat(dot(N,H)),nl=sat(dot(N,L)),nv=sat(dot(N,V))+.02,vh=sat(dot(V,H));
+  float d=nh*nh*(a2-1.)+1.;float D=a2/(3.14159*d*d);float k=a*.5;
+  float G=1./((nl*(1.-k)+k)*(nv*(1.-k)+k)*4.);
+  return D*G*(f0+(1.-f0)*pow(1.-vh,5.))*nl;}
+vec3 env(vec3 n){return mix(vec3(.60,.54,.53),vec3(.92,.95,1.02),n.y*.5+.5)*.62;}
+// light that has scattered under the surface: per-channel wrap, red travels furthest
+vec3 sss(float nl,float vis){
+  vec3 w=vec3(.46,.24,.17);vec3 d=clamp((nl+w)/(1.+w),0.,1.);d*=mix(d,vec3(1.),.45);
+  float v=mix(1.,vis,smoothstep(-.25,.25,nl));return d*pow(vec3(v),vec3(.88,.98,1.03));}
+vec3 skin(vec3 alb,vec3 N,vec3 V,vec4 B,float spec){
+  float ao=sat(B.y);
+  vec3 c=cK*sss(dot(N,K),B.x)+cF*sss(dot(N,F),B.z);
+  c+=env(N)*pow(vec3(ao),vec3(.70,1.,1.10))*mix(vec3(1.),vec3(1.12,.95,.90),1.-ao);
+  vec3 r=alb*c*.62;
+  float nv=sat(dot(N,V));
+  r+=vec3(1.,.42,.30)*.05*pow(1.-nv,2.5)*(.3+.7*ao);
+  r+=spec*(ggx(N,V,K,.46,.035)*cK*B.x*.55+ggx(N,V,K,.30,.03)*cK*B.x*.12+ggx(N,V,F,.42,.035)*cF*B.z*.7);
+  float rim=(sat(dot(N,R1))+sat(dot(N,R2))*.8)*B.w;
+  r+=spec*alb*cR*rim*pow(1.-nv,2.)*.9;
+  return r;}
+void main(){
+  vec3 N=normalize(vN),V=normalize(uE-vP);vec4 B=max(vB,0.);if(vD.x>.5&&vD.x<1.5&&gl_FrontFacing)N=-N;float nv=sat(dot(N,V));vec3 c;
+  if(vD.x<.5){                                                    // ---- leg
+    float y=vD.y,th=vD.z,s=y-${EDGE.toFixed(2)},arc=th*5.;
+    vec3 alb=vec3(.985,.715,.575);
+    float fl=.5*vn(vP*.35)+.5*vn(vP*.9);
+    alb*=mix(vec3(1.),vec3(1.0,.955,.94),fl);
+    float blush=exp(-pow((y-48.)/3.6,2.)-pow(arc/3.4,2.))+.35*exp(-pow((y-10.)/3.,2.))+.22*exp(-pow((s-2.2)/2.5,2.));
+    alb=mix(alb,vec3(.93,.52,.43),blush*.36);
+    float px=max(fwidth(s),1e-4);
+    float st=1.-smoothstep(-px,px,s);
+    vec4 Bs=B;
+    // contact darkening on the skin right above the elastic
+    float con=(1.-st)*exp(-max(s,0.)/.30);Bs.x*=1.-.42*con;Bs.y*=1.-.42*con;
+    vec3 sk=skin(alb,N,V,Bs,mix(1.,.25,st));
+    if(st>0.){
+      float welt=smoothstep(-3.2-px,-3.2+px,s),sub=smoothstep(-4.3-px,-4.3+px,s)*(1.-welt);
+      // knit stretches (thins) over the kneecap, calf and upper thigh, gathers at ankle and behind the knee
+      float str=.67+.05*exp(-pow((y-13.)/6.,2.))-.075*exp(-pow((y-48.5)/3.6,2.)-pow(arc/3.3,2.))-.035*exp(-pow((y-34.)/8.,2.))
+        -.045*smoothstep(52.,62.,y)+.045*exp(-pow((y-44.)/2.2,2.))*smoothstep(2.,4.5,abs(arc));
+      str+=(vn(vec3(arc*.6,y*.22,vD.w*7.))-.5)*.030;
+      float fr=th*120.,fw=fwidth(fr);float knit=sin(fr)*(1.-smoothstep(.8,2.4,fw));
+      str+=knit*.012;
+      float cov=1.-pow(1.-str,1./pow(max(nv,.05),1.12));
+      cov=mix(cov,1.-(1.-cov)*.62,sub);
+      cov=mix(cov,1.-pow(.105,1./max(nv,.2)),welt);
+      cov=min(cov,.992);
+      vec3 yarn=vec3(.0150,.0135,.0165);
+      float dk=sat(dot(N,K)*.8+.2)*mix(1.,B.x,.9),df=sat(dot(N,F)*.8+.2)*B.z;
+      vec3 fab=yarn*(cK*dk+cF*df+env(N)*B.y)*1.5;
+      // sheen: broad nylon lobe plus soft fuzz at grazing angles
+      float up=mix(1.,.45,welt);
+      vec3 sh=(ggx(N,V,K,.50,.05)*1.05+ggx(N,V,K,.33,.045)*.30)*cK*B.x*up;
+      sh+=ggx(N,V,F,.44,.05)*cF*B.z*2.0*up;
+      sh+=(ggx(N,V,R1,.42,.05)+ggx(N,V,R2,.42,.05))*cR*B.w*.32;
+      sh+=vec3(.55,.58,.66)*.030*pow(1.-nv,2.)*B.y;
+      vec3 tr=sk*vec3(1.,.93,.90);
+      vec3 q=mix(tr,fab,cov)+sh*mix(.8,1.,cov);
+      // stitched seam and rolled lip of the welt
+      q*=1.-.42*exp(-pow((s+3.2)/.10,2.));
+      float rb=th*70.;q*=1.-.10*welt*(.5+.5*sin(rb))*(1.-smoothstep(1.,2.6,fwidth(rb)));
+      q+=vec3(.020,.019,.022)*exp(-pow((s+.34)/.16,2.))*(.3+B.x);
+      c=mix(sk,q,st);
+    }else c=sk;
+  }else if(vD.x<2.5){                                             // ---- skirt + waistband
+    bool band=vD.x>1.5;float t=vD.y;
+    vec3 alb=vec3(.098,.014,.026);
+    float a=band?vD.z*14.:vD.z*84.,b=band?t*40.:t*560.;
+    float tw=a+b,fw=fwidth(tw);float twill=sin(tw)*(1.-smoothstep(.9,2.6,fw));
+    alb*=1.+.05*twill+.16*(vn(vP*1.6)-.5)+.10*(vn(vP*7.)-.5);
+    if(!band){float d=(t-.945)/.0022;alb*=1.-.34*exp(-d*d)*step(vD.w,.5);}
+    else{float d=(t-.42)/.07,e=(t-2.95)/.07;alb*=1.-.35*(exp(-d*d)+exp(-e*e));}
+    float ao=sat(B.y),lift=0.;
+    if(!band&&vD.w<.5){                                           // pleat crease occlusion and pressed edge
+      float q=fract(vD.z),dp=smoothstep(.0,.35,t);
+      float cr=exp(-max(q-.15,0.)/.13)*(1.-smoothstep(.72,.80,q))*dp;
+      ao*=1.-.55*cr;B.x*=1.-.42*cr;B.z*=1.-.30*cr;
+      lift=exp(-pow((q-.665)/.035,2.))*dp;
+    }
+    float nk=dot(N,K),nf=dot(N,F);
+    float dk=sat((nk+.12)/1.12)*mix(1.,B.x,smoothstep(-.1,.2,nk)),df=sat((nf+.15)/1.15)*B.z;
+    vec3 L=cK*dk*1.05+cF*df*1.2+env(N)*ao*ao*mix(1.,ao,.3)*.8;
+    c=alb*L*1.05;
+    c+=alb*alb*vec3(1.6,.6,.6)*ao*.6;                             // coloured inter-reflection inside folds
+    vec3 fz=mix(alb,vec3(.35,.22,.24),.35);
+    c+=fz*pow(1.-nv,3.)*(.22*ao+.35*dk+.5*B.w*(sat(dot(N,R1))+sat(dot(N,R2))));
+    c+=ggx(N,V,K,.62,.04)*cK*B.x*.22;
+    c*=1.+.28*lift;
+    if(vD.w>.5||gl_FrontFacing)c*=.55;
+  }else{                                                          // ---- knit top
+    float a=vD.z*46.,fw=fwidth(a);float rib=sin(a)*(1.-smoothstep(.9,2.6,fw));
+    vec3 alb=vec3(.72,.67,.61)*(1.+.10*rib);
+    float ao=sat(B.y);
+    c=alb*(cK*sat((dot(N,K)+.2)/1.2)*mix(1.,B.x,.85)+cF*sat((dot(N,F)+.2)/1.2)*B.z+env(N)*ao)*.55;
+    c*=mix(vec3(.80,.68,.62),vec3(1.),ao);
+  }
+  // soft shoulder, then sRGB
+  c*=1.04;vec3 x=max(c-.60,0.);c=min(c,.60)+.40*(1.-exp(-x/.40));
+  c=mix(12.92*c,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));
+  c+=(h13(vec3(gl_FragCoord.xy,1.))-.5)/255.;
+  o=vec4(c,1.);
+}`;
+
+// ---------------------------------------------------------------- GL
+const canvas = document.getElementById('c');
+let gl, prog, uVP, uT, uE, uBake, uN, vao;
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o);
+    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(o));
+    gl.attachShader(p, o);
+  }
+  gl.linkProgram(p); return p;
+}
+function init() {
+  gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+  if (!gl) return false;
+  vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  [[posA, 3], [norA, 3], [datA, 4]].forEach(([d, n], i) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, n, gl.FLOAT, false, 0, 0);
+  });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxA, gl.STATIC_DRAW);
+  startBake();
+  prog = program(VS, FS);
+  uVP = gl.getUniformLocation(prog, 'uVP'); uT = gl.getUniformLocation(prog, 'uT');
+  uE = gl.getUniformLocation(prog, 'uE'); uBake = gl.getUniformLocation(prog, 'uBake'); uN = gl.getUniformLocation(prog, 'uN');
+  return true;
+}
+/* Area-light + ambient visibility. The scene is rendered into an orthographic depth
+   map from many directions; each vertex accumulates how much of the key softbox,
+   fill, rim lights and surrounding sphere it can see. Gives noise-free soft shadows. */
+function startBake() {
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  const ok = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  if (!ok) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, BW, BH, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(BW*BH*4).fill(215)); bakeTex = tex; bakeN = [1,1,1,1]; return; }
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, BW, BH);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const S = 1024, dt = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, dt);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, S, S);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+    [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const fd = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fd);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dt, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  const pd = program(VS_DEPTH, FS_DEPTH), pb = program(VS_BAKE, FS_BAKE);
+  const dM = gl.getUniformLocation(pd, 'uM'), bM = gl.getUniformLocation(pb, 'uM'), bD = gl.getUniformLocation(pb, 'uD'), bW = gl.getUniformLocation(pb, 'uW');
+  bakeN = [0,0,0,0]; bakeI = 0;
+  const samples = [], disc = (d, n, r, w) => {
+    const a = norm3(cross(d, [0,1,0])), b = cross(d, a);
+    for (let i = 0; i < n; i++) { const q = r*Math.sqrt((i+.5)/n), t = i*2.399963;
+      const x = q*Math.cos(t), y = q*Math.sin(t);
+      samples.push([norm3([d[0]+a[0]*x+b[0]*y, d[1]+a[1]*x+b[1]*y, d[2]+a[2]*x+b[2]*y]), w.map(v => v/n)]); }
+  };
+  disc(KEY, 36, 0.30, [1,0,0,0]); disc(FILL, 16, 0.40, [0,0,1,0]);
+  disc(RIML, 6, 0.2, [0,0,0,.5]); disc(RIMR, 6, 0.2, [0,0,0,.5]);
+  const NA = 88;
+  for (let i = 0; i < NA; i++) { const y = 1 - 2*(i+.5)/NA, q = Math.sqrt(1-y*y), t = i*2.399963; samples.push([[q*Math.cos(t), y, q*Math.sin(t)], [0,1/NA,0,0]]); }
+  // shuffled, so any prefix is already a balanced estimate that later samples refine
+  samples.forEach((s, i) => s.push(hash(i + 0.5))); samples.sort((a, b) => a[2] - b[2]);
+  const C = [-1, 52, 0];
+  bakeStep = () => {
+    if (bakeI >= samples.length) {
+      gl.deleteTexture(dt); gl.deleteFramebuffer(fd); gl.deleteFramebuffer(fb); bakeStep = null; return;
+    }
+    const [d, w] = samples[bakeI++];
+    gl.blendFunc(gl.ONE, gl.ONE); gl.depthFunc(gl.LEQUAL); gl.bindVertexArray(vao);
+    const e = [C[0]+d[0]*100, C[1]+d[1]*100, C[2]+d[2]*100];
+    const M = mul4(ortho(72, 10, 190), lookAt(e, C, Math.abs(d[1]) > 0.95 ? [1,0,0] : [0,1,0]));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fd); gl.viewport(0,0,S,S);
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.useProgram(pd); gl.uniformMatrix4fv(dM, false, M); gl.drawElements(gl.TRIANGLES, COUNT, gl.UNSIGNED_INT, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0,0,BW,BH);
+    gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.bindTexture(gl.TEXTURE_2D, dt);
+    gl.useProgram(pb); gl.uniformMatrix4fv(bM, false, M); gl.uniform3fv(bD, d); gl.uniform4fv(bW, w);
+    gl.drawArrays(gl.POINTS, 0, VERTS);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND);
+    for (let i = 0; i < 4; i++) bakeN[i] += w[i];
+  };
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  bakeTex = tex;
+}
+let bakeTex, bakeStep = null, bakeN = [1,1,1,1], bakeI = 0;
+
+// ---------------------------------------------------------------- frame loop
+let quality = 1, last = 0, acc = 0, cnt = 0;
+function resize() {
+  const s = Math.max(1, Math.min(2.5, Math.max(window.devicePixelRatio || 1, 2)) * quality);
+  const w = Math.max(1, Math.round(canvas.clientWidth * s)), h = Math.max(1, Math.round(canvas.clientHeight * s));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!gl || gl.isContextLost()) return;
+  // drop supersampling on slow machines
+  const dt = now - last; last = now;
+  if (dt < 250 && !bakeStep) { acc += dt; if (++cnt === 40) { if (acc / cnt > 30 && quality > 0.5) quality *= 0.75; acc = cnt = 0; } }
+  for (let i = 0; i < (!bakeI ? 24 : dt > 40 && dt < 250 ? 4 : 14) && bakeStep; i++) bakeStep();
+  resize();
+  const t = now / 1000, asp = canvas.width / canvas.height;
+  const yaw = rad(-15 + 3.2 * Math.sin(t * 0.23)), D = 285, ty = 56.6;
+  const tgt = [-0.6, ty, 1.5], eye = [tgt[0] + D*Math.sin(yaw), ty + 1.5 + 1.6*Math.sin(t*0.31+0.8), tgt[2] + D*Math.cos(yaw)];
+  const VP = mul4(perspective(47.6 / D, asp, 60, 600), lookAt(eye, tgt, [0,1,0]));
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(245/255, 245/255, 247/255, 1); gl.enable(gl.DEPTH_TEST);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(prog); gl.bindVertexArray(vao); gl.bindTexture(gl.TEXTURE_2D, bakeTex);
+  gl.uniform1i(uBake, 0); gl.uniform4fv(uN, bakeN); gl.uniform1f(uT, t); gl.uniform3fv(uE, eye); gl.uniformMatrix4fv(uVP, false, VP);
+  gl.drawElements(gl.TRIANGLES, COUNT, gl.UNSIGNED_INT, 0);
+}
+canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+canvas.addEventListener('webglcontextrestored', init);
+if (init()) requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
